@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>welded hex terrain — apicult-desigual</title>
+<title>chunk treadmill — apicult-desigual</title>
 <link rel="stylesheet" href="demo.css">
 <script type="importmap">
 {
@@ -17,11 +17,11 @@
 </head>
 <body>
   <header class="topbar">
-    <h1><span class="accent">apicult-desigual</span> &middot; welded hex terrain</h1>
+    <h1><span class="accent">apicult-desigual</span> &middot; chunk treadmill</h1>
     <p class="meta">
       <a href="https://github.com/dynnamitt/apicult-desigual-rs">dynnamitt/apicult-desigual-rs</a>
       <span class="sep">/</span>
-      <span id="sha">850e998</span>
+      <span id="sha">5b3e0a1</span>
       <span class="sep">/</span>
       <span data-page-nav></span>
     </p>
@@ -33,20 +33,14 @@
       <p class="stats" id="stats">loading…</p>
     </div>
 
-    <aside class="controls" aria-label="terrain controls">
+    <aside class="controls" aria-label="treadmill controls">
       <fieldset>
-        <legend>grid</legend>
-        <label class="row"><span>radius</span>
-          <input id="ctl-radius" type="number" min="1" max="8" step="1" value="2">
+        <legend>world</legend>
+        <label class="row"><span>chunk radius</span>
+          <input id="ctl-chunk-radius" type="number" min="0" max="6" step="1" value="3">
         </label>
         <label class="row"><span>seed</span>
           <input id="ctl-seed" type="text" inputmode="numeric" placeholder="random">
-        </label>
-        <label class="row"><span>nominal hex radius</span>
-          <input id="ctl-nominal-hex-radius" type="number" min="1" max="20" step="0.5" value="4">
-        </label>
-        <label class="row"><span>petal distance</span>
-          <input id="ctl-petal-distance" type="number" min="1.5" max="6" step="0.1" value="3">
         </label>
         <div class="button-row">
           <button id="btn-apply" type="button" class="primary">apply</button>
@@ -55,46 +49,29 @@
       </fieldset>
 
       <fieldset>
-        <legend>mesh</legend>
-        <div class="toggle-grid">
-          <button id="btn-fill" type="button" class="on">filled</button>
-          <button id="btn-flat" type="button" class="on">flat shading</button>
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>wires</legend>
-        <div class="toggle-grid">
-          <button id="btn-wire" type="button" class="on">wireframe</button>
-        </div>
-        <label class="row"><span>line width</span>
-          <input id="ctl-line-width" type="number" min="1" max="6" step="0.5" value="2">
+        <legend>motion</legend>
+        <label class="row"><span>speed</span>
+          <input id="ctl-speed" type="number" min="0" max="60" step="1" value="10">
         </label>
-        <label class="row"><span>dash speed</span>
-          <input id="ctl-dash-speed" type="number" min="0" max="3" step="0.05" value="0.6">
+        <label class="row"><span>direction</span>
+          <select id="ctl-direction">
+            <!-- camera heading on screen (north = up); terrain flows the opposite way -->
+            <option value="0">E (+q)</option>
+            <option value="1">NE (+q −r)</option>
+            <option value="2">NW (−r)</option>
+            <option value="3">W (−q)</option>
+            <option value="4">SW (−q +r)</option>
+            <option value="5">SE (+r)</option>
+          </select>
         </label>
       </fieldset>
 
       <fieldset>
-        <legend>shaders</legend>
+        <legend>view</legend>
         <div class="toggle-grid">
-          <button id="btn-shader" type="button">glowy hexes</button>
-          <button id="btn-bands"  type="button">ringed-entities</button>
-          <button id="btn-bridge" type="button">bridge</button>
+          <button id="btn-tint" type="button" class="on">tint chunks</button>
+          <button id="btn-seams" type="button">highlight seams</button>
         </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>post-fx</legend>
-        <label class="row"><span>bloom strength</span>
-          <input id="ctl-bloom-strength" type="number" min="0" max="3" step="0.05" value="0.8">
-        </label>
-        <label class="row"><span>bloom radius</span>
-          <input id="ctl-bloom-radius" type="number" min="0" max="2" step="0.05" value="0.5">
-        </label>
-        <label class="row"><span>bloom threshold</span>
-          <input id="ctl-bloom-threshold" type="number" min="0" max="1.5" step="0.05" value="0.75">
-        </label>
       </fieldset>
     </aside>
   </main>
@@ -104,13 +81,13 @@
     <span class="sep">·</span>
     scroll to zoom
     <span class="sep">·</span>
-    right-drag to pan
+    speed 0 pauses
   </p>
 
 <script type="module">
-import init, { WasmLayout } from './pkg/apicult_desigual.js';
-import { mount } from './hex-terrain-scene.js';
-import { bindControls, readSettingsFromDOM } from './hex-controls.js';
+import init, * as wasm from './pkg/apicult_desigual.js';
+import { mount } from './hex-stream-scene.js';
+import { bindControls, readSettingsFromDOM, STREAM_SCHEMA } from './hex-controls.js';
 
 await init();
 
@@ -118,11 +95,12 @@ const stageEl    = document.getElementById('stage');
 const statsEl    = document.getElementById('stats');
 const controlsEl = document.querySelector('.controls');
 
-const initialSettings = readSettingsFromDOM(controlsEl);
-const api = mount(stageEl, statsEl, { initialSettings, WasmLayout });
+const initialSettings = readSettingsFromDOM(controlsEl, STREAM_SCHEMA);
+const api = mount(stageEl, statsEl, { initialSettings, wasm });
 
 bindControls(controlsEl, {
   initialSettings,
+  schema:   STREAM_SCHEMA,
   onApply:  (s) => api.regenerate(s),
   onLive:   (s) => api.updateLive(s),
   onToggle: (k, on) => api.setToggle(k, on),
