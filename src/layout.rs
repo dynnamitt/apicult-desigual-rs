@@ -254,7 +254,7 @@ impl HGridLayout {
 
         let height_fbm = g.height_noise.build();
         let radius_fbm = g.radius_noise.build();
-        let relief = g.relief.map(|r| (r, r.noise.build()));
+        let relief = g.relief.as_ref().map(|r| (r, r.noise.build()));
 
         let radius_lo = g.nominal_hex_radius * g.min_radius_ratio;
         let radius_hi = g.nominal_hex_radius * g.max_radius_ratio;
@@ -263,17 +263,12 @@ impl HGridLayout {
             let pos = layout.hex_to_world_pos(hex);
             let h_noise = g.height_noise.sample(&height_fbm, pos);
             let r_noise = g.radius_noise.sample(&radius_fbm, pos);
-            let height = match &relief {
-                None => math::map_noise_to_range(h_noise, 0.0, g.max_height),
-                Some((r, fbm)) => {
-                    let relief01 = math::map_noise_to_range(r.noise.sample(fbm, pos), 0.0, 1.0);
-                    let peak = r.plain_height + (g.max_height - r.plain_height) * relief01;
-                    math::map_noise_to_range(h_noise, 0.0, 1.0) * peak
-                }
-            };
+            let peak = relief.as_ref().map_or(g.max_height, |(r, fbm)| {
+                math::map_noise_to_range(r.noise.sample(fbm, pos), r.plain_height, g.max_height)
+            });
             HexCell {
                 hex,
-                height,
+                height: math::map_noise_to_range(h_noise, 0.0, peak),
                 radius: math::map_noise_to_range(r_noise, radius_lo, radius_hi),
             }
         });
@@ -976,7 +971,7 @@ mod tests {
         };
         HGridSettings {
             relief: Some(Relief { noise, plain_height }),
-            ..HGridSettings::default()
+            ..default_settings()
         }
     }
 
@@ -990,7 +985,7 @@ mod tests {
         for hex in shapes::hexagon(Hex::ZERO, radius) {
             let h = layout.cell(&hex).unwrap().height;
             let noise = relief.noise.sample(&fbm, layout.hex_to_world_pos(hex));
-            let ceiling = plain + (g.max_height - plain) * math::map_noise_to_range(noise, 0.0, 1.0);
+            let ceiling = math::map_noise_to_range(noise, plain, g.max_height);
             assert!((0.0..=g.max_height).contains(&h), "{hex:?}: {h}");
             assert!(h <= ceiling + 1e-4, "{hex:?}: {h} > {ceiling}");
         }
@@ -1002,8 +997,7 @@ mod tests {
         let on = HGridLayout::new(&relief_settings(default_settings().max_height), radius);
         let off = HGridLayout::new(&default_settings(), radius);
         for hex in shapes::hexagon(Hex::ZERO, radius) {
-            let (a, b) = (on.cell(&hex).unwrap().height, off.cell(&hex).unwrap().height);
-            assert!((a - b).abs() < 1e-4, "{hex:?}: {a} vs {b}");
+            assert_eq!(on.cell(&hex), off.cell(&hex));
         }
     }
 
