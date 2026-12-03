@@ -11,7 +11,7 @@ pub mod serialize;
 pub use chunk::{ENTANGLED_SEAM_DRAWN_TABLE, EntangledSeam, delta, entangled_seam_keys};
 pub use layout::{
     ChunkError, Delta, HGridLayout, HGridSettings, HexCell, NoiseParams, NoiseType, Override,
-    TriSequence,
+    Relief, TriSequence,
 };
 pub use math::{
     edge_cuboid_transform, gap_filler, gap_vertex_data, idw_interpolate_height, map_noise_to_range,

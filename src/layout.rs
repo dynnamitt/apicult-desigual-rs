@@ -34,6 +34,21 @@ impl NoiseParams {
     }
 }
 
+/// Large-scale noise that scales the height noise's amplitude: low relief
+/// gives plains no taller than `plain_height`, high relief mountains up to
+/// `max_height`. Per cell, `height = h01 * lerp(plain_height, max_height, relief01)`.
+///
+/// Keep `0.0 <= plain_height <= max_height`, so heights stay in `0..=max_height`.
+/// Give `noise` a scale ~10× the height noise's and 1–2 octaves: more octaves
+/// pull `relief01` towards 0.5, which blurs plains and mountains together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Relief {
+    /// Relief noise channel.
+    pub noise: NoiseParams,
+    /// Height cap where relief is lowest.
+    pub plain_height: f32,
+}
+
 /// Noise and size settings, shared by every grid or chunk of a world.
 ///
 /// The grid's extent isn't a setting: it is [`HGridLayout::new`]'s `radius`,
@@ -50,6 +65,9 @@ pub struct HGridSettings {
     pub radius_noise: NoiseParams,
     /// Maximum terrain elevation produced by the noise function.
     pub max_height: f32,
+    /// Relief noise shaping the height noise (mountains vs plains);
+    /// `None` leaves heights to the height noise alone.
+    pub relief: Option<Relief>,
     /// Lower bound for noise-sampled per-cell radius, as a fraction of `nominal_hex_radius`.
     /// Range `0.0..=1.0`. Cell radii below 1.0 leave room for bridge geometry.
     pub min_radius_ratio: f32,
@@ -73,6 +91,7 @@ impl Default for HGridSettings {
                 scale: 30.0,
             },
             max_height: 20.0,
+            relief: None,
             min_radius_ratio: 0.05,
             max_radius_ratio: 0.90,
         }
@@ -235,6 +254,7 @@ impl HGridLayout {
 
         let height_fbm = g.height_noise.build();
         let radius_fbm = g.radius_noise.build();
+        let relief = g.relief.map(|r| (r, r.noise.build()));
 
         let radius_lo = g.nominal_hex_radius * g.min_radius_ratio;
         let radius_hi = g.nominal_hex_radius * g.max_radius_ratio;
@@ -243,9 +263,17 @@ impl HGridLayout {
             let pos = layout.hex_to_world_pos(hex);
             let h_noise = g.height_noise.sample(&height_fbm, pos);
             let r_noise = g.radius_noise.sample(&radius_fbm, pos);
+            let height = match &relief {
+                None => math::map_noise_to_range(h_noise, 0.0, g.max_height),
+                Some((r, fbm)) => {
+                    let relief01 = math::map_noise_to_range(r.noise.sample(fbm, pos), 0.0, 1.0);
+                    let peak = r.plain_height + (g.max_height - r.plain_height) * relief01;
+                    math::map_noise_to_range(h_noise, 0.0, 1.0) * peak
+                }
+            };
             HexCell {
                 hex,
-                height: math::map_noise_to_range(h_noise, 0.0, g.max_height),
+                height,
                 radius: math::map_noise_to_range(r_noise, radius_lo, radius_hi),
             }
         });
@@ -937,6 +965,55 @@ mod tests {
                 tris[range].copy_from_slice(&run.tris);
             }
             assert_eq!(tris, after.all_tris(), "{hex:?}");
+        }
+    }
+
+    fn relief_settings(plain_height: f32) -> HGridSettings {
+        let noise = NoiseParams {
+            seed: 7,
+            octaves: 1,
+            scale: 500.0,
+        };
+        HGridSettings {
+            relief: Some(Relief { noise, plain_height }),
+            ..HGridSettings::default()
+        }
+    }
+
+    #[test]
+    fn relief_heights_stay_under_their_ceiling() {
+        let (plain, radius) = (2.0, 12);
+        let g = relief_settings(plain);
+        let relief = g.relief.unwrap();
+        let fbm = relief.noise.build();
+        let layout = HGridLayout::new(&g, radius);
+        for hex in shapes::hexagon(Hex::ZERO, radius) {
+            let h = layout.cell(&hex).unwrap().height;
+            let noise = relief.noise.sample(&fbm, layout.hex_to_world_pos(hex));
+            let ceiling = plain + (g.max_height - plain) * math::map_noise_to_range(noise, 0.0, 1.0);
+            assert!((0.0..=g.max_height).contains(&h), "{hex:?}: {h}");
+            assert!(h <= ceiling + 1e-4, "{hex:?}: {h} > {ceiling}");
+        }
+    }
+
+    #[test]
+    fn full_plain_height_matches_no_relief() {
+        let radius = 5;
+        let on = HGridLayout::new(&relief_settings(default_settings().max_height), radius);
+        let off = HGridLayout::new(&default_settings(), radius);
+        for hex in shapes::hexagon(Hex::ZERO, radius) {
+            let (a, b) = (on.cell(&hex).unwrap().height, off.cell(&hex).unwrap().height);
+            assert!((a - b).abs() < 1e-4, "{hex:?}: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn relief_chunk_matches_grid() {
+        let g = relief_settings(2.0);
+        let chunk = HGridLayout::for_chunk(&g, Hex::new(1, -2), 3, &[]).unwrap();
+        let grid = HGridLayout::new(&g, 25);
+        for cell in chunk.own_cell_states() {
+            assert_eq!(cell.height, grid.cell(&cell.hex).unwrap().height, "{:?}", cell.hex);
         }
     }
 
