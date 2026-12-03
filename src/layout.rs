@@ -38,7 +38,8 @@ impl NoiseParams {
 /// gives plains no taller than `plain_height`, high relief mountains up to
 /// `max_height`. Per cell, `height = h01 * lerp(plain_height, max_height, relief01)`.
 ///
-/// Keep `0.0 <= plain_height <= max_height`, so heights stay in `0..=max_height`.
+/// Keep `0.0 <= plain_height <= max_height`: the peak is clamped to that range,
+/// so relief never lifts a cell above what the height noise alone would reach.
 /// Give `noise` a scale ~10× the height noise's and 1–2 octaves: more octaves
 /// pull `relief01` towards 0.5, which blurs plains and mountains together.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +60,7 @@ pub struct HGridSettings {
     /// Pointy-top width is √3·nominal_hex_radius; flat-top width is 2·nominal_hex_radius.
     /// Drives `HexLayout.scale`.
     pub nominal_hex_radius: f32,
-    /// Height noise, mapped to `0..=max_height`.
+    /// Height noise, mapped to `0..=max_height`, or to `0..=peak` per cell when `relief` is set.
     pub height_noise: NoiseParams,
     /// Per-hex radius noise, mapped to `min_radius_ratio..=max_radius_ratio` of `nominal_hex_radius`.
     pub radius_noise: NoiseParams,
@@ -264,7 +265,10 @@ impl HGridLayout {
             let h_noise = g.height_noise.sample(&height_fbm, pos);
             let r_noise = g.radius_noise.sample(&radius_fbm, pos);
             let peak = relief.as_ref().map_or(g.max_height, |(r, fbm)| {
+                // Fbm is only roughly in [-1, 1]; an overshoot must not lift the peak past max_height.
                 math::map_noise_to_range(r.noise.sample(fbm, pos), r.plain_height, g.max_height)
+                    .max(r.plain_height)
+                    .min(g.max_height)
             });
             HexCell {
                 hex,
