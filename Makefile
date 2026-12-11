@@ -8,6 +8,8 @@ UNITS_RADIUS ?= 4
 CRAWLER_RADIUS ?= 3
 # Rings of cells per chunk on the chunk treadmill page.
 STREAM_CHUNK_RADIUS ?= 3
+# Rings of cells per face chunk on the football globe page.
+GLOBE_CHUNK_RADIUS ?= 3
 PAD ?= 0.6
 SHORT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
@@ -26,6 +28,8 @@ RENDER_UNITS = sed -e "s|__SHA__|$(SHORT_SHA)|g" -e "s|__UNITS_RADIUS__|$(UNITS_
 RENDER_CRAWLER = sed -e "s|__SHA__|$(SHORT_SHA)|g" -e "s|__CRAWLER_RADIUS__|$(CRAWLER_RADIUS)|g" $(1) > $(2)
 # $(call RENDER_STREAM,<src>,<dst>) — same, with the treadmill's chunk radius
 RENDER_STREAM = sed -e "s|__SHA__|$(SHORT_SHA)|g" -e "s|__STREAM_CHUNK_RADIUS__|$(STREAM_CHUNK_RADIUS)|g" $(1) > $(2)
+# $(call RENDER_GLOBE,<src>,<dst>) — same, with the globe's chunk radius
+RENDER_GLOBE = sed -e "s|__SHA__|$(SHORT_SHA)|g" -e "s|__GLOBE_CHUNK_RADIUS__|$(GLOBE_CHUNK_RADIUS)|g" $(1) > $(2)
 # $(call ENSURE,<cmd>,<install-recipe>) — short-circuit if <cmd> is on PATH;
 # otherwise print a notice and run <install-recipe> to install it. Use as the
 # first `@`-prefixed line of a recipe (each recipe line runs in its own shell).
@@ -38,6 +42,8 @@ UNITS_WEB    = web/hex-units-scene.js web/hex-units-grid.js
 # The crawler routes with the units page's graph, so it ships that module too.
 CRAWLER_WEB  = web/hex-crawler-scene.js web/hex-crawler-board.js web/hex-crawler-walk.js web/hex-units-grid.js
 STREAM_WEB   = web/hex-stream-scene.js web/hex-stream.js
+# The globe reuses the treadmill's chunk helpers (seam grouping, chunk lattice).
+GLOBE_WEB    = web/hex-globe-scene.js web/hex-globe.js web/hex-stream.js
 
 build:
 	cargo build
@@ -86,6 +92,10 @@ stream-html: prep
 	$(call RENDER_STREAM,web/hex-stream.html,$(OUT)/index.html)
 	cp $(COMMON_WEB) $(STREAM_WEB) $(OUT)/
 
+globe-html: prep
+	$(call RENDER_GLOBE,web/hex-globe.html,$(OUT)/hex-globe.html)
+	cp $(COMMON_WEB) $(GLOBE_WEB) $(OUT)/
+
 # Regenerate docs/guide.html from docs/guide/guide.tmpl.html (stdlib Python only).
 guide:
 	python3 docs/guide/gen.py --logo docs/logo.svg
@@ -97,7 +107,7 @@ guide-html: prep
 serve: preview
 	cd $(OUT); python3 -m http.server
 
-preview: svg-plain svg-rich json-v1 wasm preview-html units-html crawler-html stream-html guide-html
-	@echo "preview built in $(OUT)/ (seed=$(HSEED), radius=$(RADIUS), units_radius=$(UNITS_RADIUS), crawler_radius=$(CRAWLER_RADIUS), stream_chunk_radius=$(STREAM_CHUNK_RADIUS))"
+preview: svg-plain svg-rich json-v1 wasm preview-html units-html crawler-html stream-html globe-html guide-html
+	@echo "preview built in $(OUT)/ (seed=$(HSEED), radius=$(RADIUS), units_radius=$(UNITS_RADIUS), crawler_radius=$(CRAWLER_RADIUS), stream_chunk_radius=$(STREAM_CHUNK_RADIUS), globe_chunk_radius=$(GLOBE_CHUNK_RADIUS))"
 
-.PHONY: build test test-js prep svg-plain svg-rich json-v1 wasm preview-html units-html crawler-html stream-html guide guide-html preview serve
+.PHONY: build test test-js prep svg-plain svg-rich json-v1 wasm preview-html units-html crawler-html stream-html globe-html guide guide-html preview serve
