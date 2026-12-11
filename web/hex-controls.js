@@ -62,6 +62,20 @@ export const STREAM_SCHEMA = {
   live: new Set(["speed", "direction"]),
 };
 
+/** Sidebar of `hex-globe.html` (the three.js football globe). */
+export const GLOBE_SCHEMA = {
+  inputs: [
+    { id: "ctl-chunk-radius", field: "chunkRadius", parse: parseInt   },
+    { id: "ctl-seed",         field: "seed",        parse: parseSeed  },
+    { id: "ctl-round",        field: "round",       parse: parseFloat },
+    { id: "ctl-relief",       field: "relief",      parse: parseFloat },
+  ],
+  toggles: ["tint", "rims", "cuts", "spin"],
+  // The 20 chunks come from wasm once per radius + seed; lifting onto the globe is JS, so shape is live.
+  rebuild: new Set(["chunkRadius", "seed"]),
+  live: new Set(["round", "relief"]),
+};
+
 // An input's `min`/`max` don't stop typing; past `max` a speed of 100000 froze the treadmill.
 // Live fields only: rebuild fields start from Makefile values (`make RADIUS=12`) that may exceed `max`.
 const clampToInput = (v, el) => (typeof v === "number" && Number.isFinite(v)
