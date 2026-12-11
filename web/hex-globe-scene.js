@@ -2,8 +2,11 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { weldedMesh } from "./three-weld.js";
 import { showError, needsResize, runFrames } from "./canvas.js";
-import { chunkHash, groupSeams, visibleSeamGroups, MAX_CHUNK_RADIUS } from "./hex-stream.js";
-import { GLOBE_FACES, GLOBE_EDGES, GLOBE_LOADED, isHoleChunk, globeMap, liftTris, edgeLine } from "./hex-globe.js";
+import { chunkHash, chunkKey, groupSeams, visibleSeamGroups, CHUNK_DIRS, MAX_CHUNK_RADIUS } from "./hex-stream.js";
+import {
+  GLOBE_FACES, GLOBE_EDGES, GLOBE_LOADED, TRIS_PER_CELL, FACE_TRIS,
+  isHoleChunk, globeMap, liftTris, edgeLine, gapPieces, auditSeams,
+} from "./hex-globe.js";
 import { randomU32, seedSequence } from "./seed.js";
 
 const BG_COLOR = 0x0a0e1a;
@@ -13,8 +16,7 @@ const AMBIENT_INTENSITY = 0.55, SUN_INTENSITY = 1.1;
 const ROUGHNESS = 0.85, METALNESS = 0.05;
 const CAMERA_FOV = 40, CAMERA_DIST = 3.4;
 const TOGGLE_KEYS = ["tint", "rims", "cuts"];
-// `chunk_own_tris` emits each own cell's `tri_sequence`: 6 face tris, then 6 gap-quad tris and 2 junctions.
-const TRIS_PER_CELL = 14, FACE_TRIS = 6, FLOATS_PER_TRI = 9;
+const FLOATS_PER_TRI = 9;
 // Gaps wear a darker shade of their chunk's colour, so the cells read.
 const GAP_SHADE = 0.45;
 
@@ -136,14 +138,39 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
       cutLines.forEach((l) => { l.visible = state.cuts; });
     };
 
+    /** Gap ownership on every chunk side: needs each face chunk's own cells and those of its 6 lattice neighbours. */
+    const auditWorld = (radius, hSeed, rSeed, ownBuffers) => {
+      const cellsCache = new Map();
+      const cellsOf = (q, r) => {
+        const k = chunkKey(q, r);
+        if (!cellsCache.has(k)) {
+          const s = wasm.chunk_own_cell_states(radius, hSeed, rSeed, q, r), out = [];
+          for (let i = 0; i < s.length; i += 4) out.push([s[i], s[i + 1]]);
+          cellsCache.set(k, out);
+        }
+        return cellsCache.get(k);
+      };
+      const cu = Array.from(wasm.chunk_center(0, 1, 0)), cv = Array.from(wasm.chunk_center(0, 0, 1));
+      return auditSeams(GLOBE_FACES.map(({ chunk }, fi) => {
+        const around = new Map();
+        for (const [dq, dr] of CHUNK_DIRS) {
+          const m = [chunk[0] + dq, chunk[1] + dr];
+          for (const c of cellsOf(...m)) around.set(chunkKey(...c), m);
+        }
+        return { pieces: gapPieces(ownBuffers[fi]), cells: cellsOf(...chunk), around };
+      }), map, cu, cv);
+    };
+
     const buildWorld = () => {
       const [hSeed, rSeed] = state.seed === null ? [randomU32(), randomU32()] : seedSequence(state.seed, 2);
       const radius = Math.max(0, Math.min(MAX_CHUNK_RADIUS, state.chunkRadius | 0));
       const u = Array.from(wasm.chunk_center(radius, 1, 0)), v = Array.from(wasm.chunk_center(radius, 0, 1));
       map = globeMap(u, v);
+      const ownBuffers = [];
       chunks = GLOBE_FACES.map((f, fi) => {
         const [q, r] = f.chunk;
         const ownTris = wasm.chunk_own_tris(radius, hSeed, rSeed, q, r), parts = splitOwn(ownTris);
+        ownBuffers.push(ownTris);
         const own = meshFor(parts.faces, fi, chunkColor(f.chunk)), gaps = meshFor(parts.gaps, fi, gapColor(f.chunk));
         // Seams owned by a hole chunk line the hole; seams owned by a face chunk are its own tris.
         const { keys, groups } = groupSeams(
@@ -163,9 +190,17 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
       const own = chunks.reduce((n, c) => n + c.tris, 0);
       const rim = chunks.reduce((n, c) => n + c.rims.reduce((m, s) => m + s.tris.length / 9, 0), 0);
       const cells = 3 * radius * radius + 3 * radius + 1;
+      const audit = auditWorld(radius, hSeed, rSeed, ownBuffers);
+      const line = (label, x) => {
+        const part = (name, y) => (y.missing || y.doubled
+          ? `${name} ${y.ok}/${y.ok + y.missing + y.doubled} once, ${y.missing} missing, ${y.doubled} doubled`
+          : `${name} ${y.ok} once`);
+        return `${label} ${x.sides}: ${part("quads", x.quads)}, ${part("junctions", x.junctions)}`;
+      };
       statsEl.textContent =
-        `20 hex chunks × ${cells} cells · 12 penta holes · ${own} own tris · ${rim} hole-rim tris · ` +
-        `11 net cuts (red): seams there don't match yet, #53`;
+        `20 hex chunks × ${cells} cells · 12 penta holes · ${own} own tris · ${rim} hole-rim tris — ` +
+        `chunk sides: ${line("joined", audit.joined)} · rifts (red): ${line("shifted", audit.shifted)} · ` +
+        `${line("turned 60° (#53)", audit.turned)}`;
     };
 
     const relift = () => {

@@ -73,8 +73,9 @@ const sameCoord = (a, b) => a[0] === b[0] && a[1] === b[1];
 /**
  * Every icosahedron edge with its two faces, and whether the net keeps it
  * (both faces share the edge in the chunk lattice) or cuts it (the faces sit
- * apart in the net, and their chunks meet with a 60° turn).
- * @type {{ico: [number, number], faces: [number, number], cut: boolean}[]}
+ * apart in the net). A cut is `turned` when its two sides meet with a 60°
+ * turn (10 of the 11); the other is the strip's wrap, a plain shift.
+ * @type {{ico: [number, number], faces: [number, number], cut: boolean, turned: boolean}[]}
  */
 export const GLOBE_EDGES = (() => {
   const byKey = new Map();
@@ -87,7 +88,10 @@ export const GLOBE_EDGES = (() => {
   });
   return [...byKey.values()].map(({ ico, sides: [s, t] }) => {
     const [ta, tb] = t.ico[0] === s.ico[0] ? t.net : [t.net[1], t.net[0]];
-    return { ico, faces: [s.fi, t.fi], cut: !(sameCoord(s.net[0], ta) && sameCoord(s.net[1], tb)) };
+    const cut = !(sameCoord(s.net[0], ta) && sameCoord(s.net[1], tb));
+    // A cut whose two copies differ by a plain lattice shift (the strip's wrap) keeps one frame; the rest turn 60°.
+    const shift = cut && sameCoord([s.net[1][0] - s.net[0][0], s.net[1][1] - s.net[0][1]], [tb[0] - ta[0], tb[1] - ta[1]]);
+    return { ico, faces: [s.fi, t.fi], cut, turned: cut && !shift };
   });
 })();
 
@@ -175,4 +179,124 @@ export function edgeLine([a, b], round, lift = 1.01, n = 24) {
     const len = Math.hypot(...p), scale = ((1 - round) + round / len) * lift;
     return p.map((x) => x * scale);
   });
+}
+
+/** `chunk_own_tris` emits each own cell's `tri_sequence`: 6 face tris, 3 gap quads as 2 tris each, 2 junctions. */
+export const TRIS_PER_CELL = 14, FACE_TRIS = 6;
+const F = 9; // floats per tri
+
+/**
+ * Centres of the gap pieces in a chunk's own tris, flat `(x, z)`: a quad's
+ * centre is the mean of its 4 corners, a junction's the mean of its 3. Both
+ * sit within a fraction of a cell of the lattice point between their cells,
+ * whatever the cells' noisy radii.
+ * @param {Float32Array|number[]} tris
+ * @returns {{quads: [number, number][], junctions: [number, number][]}}
+ */
+export function gapPieces(tris) {
+  const quads = [], junctions = [], xz = (o) => [tris[o], tris[o + 2]];
+  const mean = (ps) => [0, 1].map((a) => ps.reduce((sum, p) => sum + p[a], 0) / ps.length);
+  for (let base = 0; base + TRIS_PER_CELL * F <= tris.length; base += TRIS_PER_CELL * F) {
+    for (let k = 0; k < 3; k++) {
+      const o = base + (FACE_TRIS + 2 * k) * F; // tris [a, b, c] then [a, c, d]
+      quads.push(mean([xz(o), xz(o + 3), xz(o + 6), xz(o + F + 6)]));
+    }
+    for (let k = 0; k < 2; k++) {
+      const o = base + (FACE_TRIS + 6 + k) * F;
+      junctions.push(mean([xz(o), xz(o + 3), xz(o + 6)]));
+    }
+  }
+  return { quads, junctions };
+}
+
+/**
+ * What face `fi`'s lattice neighbour chunk `m` is on the globe: a hole, or the
+ * face across one of its edges, joined in the net, cut with a 60° turn, or cut
+ * by the strip's plain shift.
+ * @param {number} fi
+ * @param {[number, number]} m a neighbour of the face chunk on the chunk lattice
+ * @returns {{kind: "hole"|"joined"|"turned"|"shifted", edge?: number}} `edge` indexes {@link GLOBE_EDGES}
+ */
+export function neighbourSide(fi, m) {
+  if (isHoleChunk(...m)) return { kind: "hole" };
+  const f = GLOBE_FACES[fi];
+  for (let k = 0; k < 3; k++) {
+    const a = f.net[(k + 1) % 3], b = f.net[(k + 2) % 3], c = f.net[k];
+    // The face across edge (a, b), unfolded flat: its centroid mirrors this one.
+    if ([0, 1].every((i) => (2 * a[i] + 2 * b[i] - c[i]) / 3 === m[i])) {
+      const ia = f.ico[(k + 1) % 3], ib = f.ico[(k + 2) % 3];
+      const edge = GLOBE_EDGES.findIndex((e) => e.ico.includes(ia) && e.ico.includes(ib));
+      const e = GLOBE_EDGES[edge];
+      return { kind: !e.cut ? "joined" : e.turned ? "turned" : "shifted", edge };
+    }
+  }
+  throw new Error(`chunk ${m} is not a lattice neighbour of face ${fi}`);
+}
+
+const AXIAL = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+
+/**
+ * Audit every chunk side between face chunks: for each pair of facing cells
+ * (one gap quad) and each corner where 3 cells meet across the side (one
+ * junction), count how many chunks drew it. Sides facing a hole are skipped.
+ *
+ * Each pair and corner is checked once from each side's chunk, through that
+ * chunk's own map onto the icosahedron, and matched in 3D within 0.3 of a cell
+ * step, so a piece drawn twice from two charts still counts as one place.
+ *
+ * @param {{pieces: ReturnType<typeof gapPieces>, cells: [number, number][], around: Map<string, [number, number]>}[]} chunks
+ *   per face (index = {@link GLOBE_FACES} order): the {@link gapPieces} of its
+ *   `chunk_own_tris`, its own cells, and the owning chunk of every cell in its
+ *   6 lattice neighbours.
+ * @param {ReturnType<typeof globeMap>} map
+ * @param {[number, number]} cu world position of cell `(1, 0)`
+ * @param {[number, number]} cv world position of cell `(0, 1)`
+ * @returns {Record<"joined"|"turned"|"shifted", {sides: number,
+ *   quads: {ok: number, missing: number, doubled: number},
+ *   junctions: {ok: number, missing: number, doubled: number}}>}
+ */
+export function auditSeams(chunks, map, cu, cv) {
+  const step = (Math.hypot(...cu) * ICO_EDGE) / map.edge, eps = 0.3 * step;
+  const pos = ([q, r]) => [q * cu[0] + r * cv[0], q * cu[1] + r * cv[1]];
+  // 3D buckets of side eps: a match is always in the 27 buckets round a point.
+  const grid = () => new Map();
+  const cellOf = (p) => p.map((x) => Math.floor(x / eps));
+  const put = (g, p) => { const k = cellOf(p).join(); (g.get(k) ?? g.set(k, []).get(k)).push(p); };
+  const count = (g, p) => {
+    const [x, y, z] = cellOf(p);
+    let n = 0;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      for (const o of g.get(`${x + dx},${y + dy},${z + dz}`) ?? []) if (Math.hypot(o[0] - p[0], o[1] - p[1], o[2] - p[2]) < eps) n++;
+    }
+    return n;
+  };
+  const quads = grid(), junctions = grid();
+  chunks.forEach(({ pieces }, fi) => {
+    pieces.quads.forEach((p) => put(quads, map.toIco(fi, ...p)));
+    pieces.junctions.forEach((p) => put(junctions, map.toIco(fi, ...p)));
+  });
+
+  const blank = () => ({ ok: 0, missing: 0, doubled: 0 });
+  const out = Object.fromEntries(["joined", "turned", "shifted"].map((k) => [k, { sides: new Set(), quads: blank(), junctions: blank() }]));
+  const tally = (bucket, n) => { bucket[n === 0 ? "missing" : n === 1 ? "ok" : "doubled"] += 0.5; };
+  chunks.forEach(({ cells, around }, fi) => {
+    const own = new Set(cells.map((c) => c.join()));
+    const sideOf = (cell) => (own.has(cell.join()) ? { kind: "own" } : neighbourSide(fi, around.get(cell.join())));
+    for (const c of cells) {
+      AXIAL.forEach(([dq, dr], i) => {
+        const n = [c[0] + dq, c[1] + dr], side = sideOf(n);
+        if (side.kind === "own" || side.kind === "hole") return;
+        const o = out[side.kind], a = pos(c), b = pos(n);
+        o.sides.add(side.edge);
+        tally(o.quads, count(quads, map.toIco(fi, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2)));
+        // The corner c and n share with c's next neighbour round.
+        const w = [c[0] + AXIAL[(i + 1) % 6][0], c[1] + AXIAL[(i + 1) % 6][1]];
+        if (sideOf(w).kind === "hole") return;
+        const d = pos(w);
+        tally(o.junctions, count(junctions, map.toIco(fi, (a[0] + b[0] + d[0]) / 3, (a[1] + b[1] + d[1]) / 3)));
+      });
+    }
+  });
+  for (const o of Object.values(out)) o.sides = o.sides.size;
+  return out;
 }

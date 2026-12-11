@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   GLOBE_FACES, GLOBE_EDGES, GLOBE_LOADED, ICO_VERTS, isHoleChunk, globeMap, liftTris, edgeLine,
+  gapPieces, neighbourSide, auditSeams, TRIS_PER_CELL,
 } from "./hex-globe.js";
 import { CHUNK_DIRS, chunkKey, chunkCenter } from "./hex-stream.js";
 
@@ -104,4 +106,53 @@ test("edgeLine runs vertex to vertex, lifted", () => {
   assert.equal(pts.length, 9);
   assert.ok(near(pts[0], ICO_VERTS[0].map((x) => x * 1.01)));
   assert.ok(pts.every((p) => Math.abs(Math.hypot(...p) - 1.01) < 1e-9));
+});
+
+test("of the 11 cuts, 10 turn 60° and 1 (the strip's wrap) is a plain shift", () => {
+  assert.equal(GLOBE_EDGES.filter((e) => e.turned).length, 10);
+  assert.equal(GLOBE_EDGES.filter((e) => e.cut && !e.turned).length, 1);
+  assert.ok(GLOBE_EDGES.every((e) => e.cut || !e.turned));
+});
+
+test("neighbourSide: each face chunk sees 3 holes and its 3 faces across, each globe edge from both sides", () => {
+  const seen = new Map();
+  GLOBE_FACES.forEach((f, fi) => {
+    const sides = CHUNK_DIRS.map(([dq, dr]) => neighbourSide(fi, [f.chunk[0] + dq, f.chunk[1] + dr]));
+    assert.equal(sides.filter((x) => x.kind === "hole").length, 3);
+    for (const x of sides.filter((y) => y.kind !== "hole")) {
+      const e = GLOBE_EDGES[x.edge];
+      assert.ok(e.faces.includes(fi));
+      assert.equal(x.kind, !e.cut ? "joined" : e.turned ? "turned" : "shifted");
+      seen.set(x.edge, (seen.get(x.edge) ?? 0) + 1);
+    }
+  });
+  assert.equal(seen.size, 30);
+  assert.ok([...seen.values()].every((n) => n === 2));
+  assert.throws(() => neighbourSide(0, [40, 41]));
+});
+
+test("gapPieces: 3 quad centres and 2 junction centres per cell, from tri_sequence order", () => {
+  const cell = [];
+  for (let t = 0; t < TRIS_PER_CELL; t++) cell.push(t, 0, t, t + 1, 0, t + 1, t + 2, 0, t + 2);
+  const { quads, junctions } = gapPieces([...cell, ...cell]);
+  assert.equal(quads.length, 6);
+  assert.equal(junctions.length, 4);
+  // quad 0 is tris 6 and 7: corners 6, 7, 8 then tri 7's third corner, 9
+  assert.deepEqual(quads[0], [7.5, 7.5]);
+  assert.deepEqual(junctions[1], [14, 14]); // tri 13: corners 13, 14, 15
+});
+
+test("auditSeams on real chunks (radius 1): joined sides and the shifted rift draw every gap once; no turned-rift quad is drawn once", () => {
+  const fx = JSON.parse(readFileSync(new URL("./hex-globe-fixture.json", import.meta.url)));
+  const chunks = fx.chunks.map((c) => ({
+    pieces: { quads: c.quads, junctions: c.junctions },
+    cells: c.cells,
+    around: new Map(c.around.map(([q, r, mq, mr]) => [`${q},${r}`, [mq, mr]])),
+  }));
+  const a = auditSeams(chunks, globeMap(fx.u, fx.v), fx.cu, fx.cv);
+  const R = fx.chunkRadius, perSide = 2 * R + 1;
+  assert.deepEqual(a.joined, { sides: 19, quads: { ok: 19 * perSide, missing: 0, doubled: 0 }, junctions: { ok: 19 * 2 * R, missing: 0, doubled: 0 } });
+  assert.deepEqual(a.shifted, { sides: 1, quads: { ok: perSide, missing: 0, doubled: 0 }, junctions: { ok: 2 * R, missing: 0, doubled: 0 } });
+  // The 5 rifts round the north pole drop R+1 quads and double R; the 5 round the south pole the other way.
+  assert.deepEqual(a.turned, { sides: 10, quads: { ok: 0, missing: 10 * R + 5, doubled: 10 * R + 5 }, junctions: { ok: 10 * 2 * R, missing: 0, doubled: 0 } });
 });
