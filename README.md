@@ -69,7 +69,7 @@ rustup target add wasm32-unknown-unknown      # one-time setup
 wasm-pack build --target web --features wasm  # writes web/pkg/{apicult_desigual.js, _bg.wasm, .d.ts}
 ```
 
-The bundle contains several interactive pages over the same geometry, plus the static `guide.html`: `index.html`, a three.js treadmill of seven streaming chunks around a moving camera; `hex-units.html`, a Babylon.js demo where units pathfind across the grid (`web/hex-units.md`); `hex-crawler.html`, a Phaser board where a character with no sprite *is* the fill, creeping hex to hex and lighting the gap quads as it crosses (`web/hex-crawler.md`); `hex-bevel.html`, three.js wireframes of one 7-cell chunk with both kinds of beveled gap side by side.
+The bundle contains several interactive pages over the same geometry, plus the static `guide.html`: `index.html`, a three.js treadmill of seven streaming chunks around a moving camera; `hex-units.html`, a Babylon.js demo where units pathfind across the grid (`web/hex-units.md`); `hex-crawler.html`, a Phaser board where a character with no sprite *is* the fill, creeping hex to hex and lighting the gap quads as it crosses (`web/hex-crawler.md`); `hex-bevel.html`, a lit three.js surface of three neighbour chunks for trying out the bevel settings.
 
 To build the whole preview page (SVGs + v1 JSON + wasm pkg + HTML) locally, use the root Makefile target:
 

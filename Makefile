@@ -44,7 +44,8 @@ CRAWLER_WEB  = web/hex-crawler-scene.js web/hex-crawler-board.js web/hex-crawler
 STREAM_WEB   = web/hex-stream-scene.js web/hex-stream.js
 # The globe reuses the treadmill's chunk helpers (seam grouping, chunk lattice).
 GLOBE_WEB    = web/hex-globe-scene.js web/hex-globe.js web/hex-stream.js
-BEVEL_WEB    = web/hex-bevel-scene.js web/hex-bevel.js
+# The bevel page applies the treadmill's seam draw rule.
+BEVEL_WEB    = web/hex-bevel-scene.js web/hex-bevel.js web/hex-stream.js
 
 build:
 	cargo build

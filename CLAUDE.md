@@ -118,13 +118,14 @@ Sidebar: **world** (chunk radius, seed — rebuild), **shape** (round, relief �
 
 ## The bevel page (`hex-bevel.html`)
 
-A static **three.js** page for comparing the two `BevelFrom` rules (issue #55): one radius-1 chunk with every gap around it, as wireframes, `Higher` and `Lower` side by side (stacked on a tall canvas). Load-bearing facts:
+A static **three.js** page for trying out `Bevel` (issue #55): three radius-1 chunks that all touch (`BEVEL_CHUNKS`), from one `WasmSettings`, drawn as one lit surface with shadows. Load-bearing facts:
 
-- **Lines come from the tri order** `owned_tris_into` documents: `wireLines` (`web/hex-bevel.js`, node-tested) sorts them into `outline` (cells and bridges, blue), `bevel` (middle edges and junction centre tris, yellow) and `diagonals`. Change the order and this changes with it.
-- **The fill mesh is always there** unless `see through` is on: in the background colour it only hides the lines behind it. Materials and labels are made once, so a live edit only rebuilds geometry.
+- **Pieces come from the tri order** `owned_tris_into` documents: `chunkPieces` (`web/hex-bevel.js`, node-tested) cuts a chunk's streams into faces, quads and junctions; `triRoles` colours them and `wireLines` sorts their lines into `outline`, `bevel` (middle edges and junction centre tris, yellow) and `diagonals`. Change the order and this changes with it (`bevel_tri_order_is_as_documented` pins it).
+- **Seams follow consumer rule 1**: `chunkPieces` keeps a seam piece only where `visibleSeamGroups` says so, with all three chunks loaded, so the surface has no gaps and the stats line's `drawn twice` should read 0.
+- **Materials are made once**, so a live edit only rebuilds geometry. Tris share no vertices, so each has its own colour and flat normals; the normals must be in the geometry (`computeVertexNormals`, not `flatShading`), or nothing receives shadows. They must also point up: the streams wind clockwise seen from above, so `facingUp` turns each tri around first, or the whole surface shadows itself.
 - Cell sizes are nearly even (`size ± size noise`) and heights moderate by default, since the library's default radius range (0.05–0.90) makes gaps too uneven to judge a bevel.
 
-Sidebar: **bevel** (slope from, angle — live), **cells** (size, size noise, max height — live; seed — apply), **view** (diagonals, fill, see through).
+Sidebar: **bevel** (slope from cell: higher / lower / off, angle — live), **cells** (size, size noise, max height — live; seed — apply), **view** (tint chunks, fill, lines, diagonals).
 
 ### Shared web modules
 
