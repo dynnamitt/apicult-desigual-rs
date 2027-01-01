@@ -11,6 +11,8 @@ const FACE_TRIS = 6, QUADS_PER_CELL = 3, JUNCTIONS_PER_CELL = 2;
 
 /** Three chunks that touch each other, so they share a corner as well as their sides. */
 export const BEVEL_CHUNKS = [[0, 0], [1, 0], [0, 1]];
+/** The colour of each chunk of {@link BEVEL_CHUNKS}, on the surface and in the sidebar. */
+export const CHUNK_COLORS = [0x5cc49a, 0xe0935a, 0x7f93e0];
 
 /**
  * One cell's face fan, one gap quad or one junction.
@@ -68,6 +70,46 @@ export const triRoles = (pieces) => pieces.flatMap(({ kind, tris }) => {
   const role = { face: "top", quad: "slope", junction: "corner" }[kind];
   return Array(tris.length / FLOATS_PER_TRI).fill(role);
 });
+
+/**
+ * The lines that run across gaps from cell to cell, which a quad shares with
+ * the junctions at its ends: `[end, end, middle]` per line. Without a bevel
+ * the line is straight, so its middle is halfway.
+ */
+const bridges = ({ kind, tris }) => {
+  const at = (t, i) => [...tris.subarray(t * FLOATS_PER_TRI + 3 * i, t * FLOATS_PER_TRI + 3 * i + 3)];
+  const straight = (a, b) => [a, b, a.map((v, k) => (v + b[k]) / 2)];
+  const count = tris.length / FLOATS_PER_TRI;
+  if (kind === "face") return [];
+  if (kind === "quad") {
+    return count === 2
+      ? [straight(at(0, 0), at(0, 1)), straight(at(0, 2), at(1, 2))]
+      : [[at(0, 0), at(2, 1), at(0, 1)], [at(2, 2), at(1, 2), at(0, 2)]];
+  }
+  const [a, b, c] = count === 1 ? [at(0, 0), at(0, 1), at(0, 2)] : [at(0, 0), at(1, 1), at(2, 2)];
+  return count === 1
+    ? [straight(a, b), straight(b, c), straight(c, a)]
+    : [[a, b, at(3, 0)], [b, c, at(3, 1)], [c, a, at(3, 2)]];
+};
+
+/**
+ * Holes between pieces whose bevels differ: both draw the same line across a
+ * gap, but bend it to a different height in the middle.
+ *
+ * @param {Piece[]} pieces every piece in the scene, from all chunks
+ * @returns {{ends: number[][], middles: number[][], height: number}[]}
+ *   Each hole is the sliver `ends[0], middles[0], ends[1], middles[1]`.
+ */
+export function findCracks(pieces) {
+  const seen = new Map(), cracks = [];
+  for (const [a, b, middle] of pieces.flatMap(bridges)) {
+    const key = [a.join(), b.join()].sort().join("|");
+    if (!seen.has(key)) { seen.set(key, middle); continue; }
+    const other = seen.get(key), height = Math.abs(middle[1] - other[1]);
+    if (height > 0) cracks.push({ ends: [a, b], middles: [other, middle], height });
+  }
+  return cracks;
+}
 
 /**
  * The pieces' tris as one position list, each turned around: the library's

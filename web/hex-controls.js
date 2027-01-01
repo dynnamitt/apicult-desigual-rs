@@ -81,15 +81,23 @@ export const BEVEL_SCHEMA = {
   inputs: [
     { id: "ctl-bevel",      field: "bevel",     parse: String      },
     { id: "ctl-angle",      field: "angle",     parse: parseNumber },
+    { id: "ctl-bevel-0",    field: "bevel0",    parse: String      },
+    { id: "ctl-angle-0",    field: "angle0",    parse: parseNumber },
+    { id: "ctl-bevel-1",    field: "bevel1",    parse: String      },
+    { id: "ctl-angle-1",    field: "angle1",    parse: parseNumber },
+    { id: "ctl-bevel-2",    field: "bevel2",    parse: String      },
+    { id: "ctl-angle-2",    field: "angle2",    parse: parseNumber },
     { id: "ctl-size",       field: "size",      parse: parseNumber },
     { id: "ctl-size-noise", field: "sizeNoise", parse: parseNumber },
     { id: "ctl-height",     field: "height",    parse: parseNumber },
     { id: "ctl-seed",       field: "seed",      parse: parseSeed   },
   ],
-  toggles: ["tint", "fill", "lines", "diagonals"],
+  toggles: ["perChunk", "tint", "fill", "lines", "diagonals", "cracks"],
   // Three 7-cell chunks are cheap enough to rebuild on every edit; only a new seed waits for apply.
   rebuild: new Set(["seed"]),
-  live: new Set(["bevel", "angle", "size", "sizeNoise", "height"]),
+  live: new Set([
+    "bevel", "angle", "bevel0", "angle0", "bevel1", "angle1", "bevel2", "angle2", "size", "sizeNoise", "height",
+  ]),
 };
 
 // An input's `min`/`max` don't stop typing; past `max` a speed of 100000 froze the treadmill.

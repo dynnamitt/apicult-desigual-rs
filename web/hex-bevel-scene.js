@@ -4,13 +4,13 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { showError, resizeToCanvas, runFrames } from "./canvas.js";
-import { BEVEL_CHUNKS, chunkPieces, facingUp, triRoles, wireLines } from "./hex-bevel.js";
+import { BEVEL_CHUNKS, CHUNK_COLORS, chunkPieces, facingUp, findCracks, triRoles, wireLines } from "./hex-bevel.js";
 import { chunkKey, duplicateTris } from "./hex-stream.js";
 import { worldSeeds } from "./seed.js";
 
 const BG_COLOR = 0x0a0e1a;
-// One per chunk of BEVEL_CHUNKS; with the tint off, every chunk wears the first.
-const CHUNK_COLORS = [0x5cc49a, 0xe0935a, 0x7f93e0].map((c) => new THREE.Color(c));
+// With the tint off, every chunk wears the first.
+const TINTS = CHUNK_COLORS.map((c) => new THREE.Color(c));
 const CENTRE_COLOR = new THREE.Color(0xf0dc5a);
 // How much of its chunk's colour a tri keeps, by role, before the light shades it.
 const ROLE_SHADE = { top: 1, slope: 0.72, corner: 0.5 };
@@ -20,6 +20,7 @@ const LINES = {
   outline: { linewidth: 1.5, onFill: 0x0a1526, bare: 0x19b5dc },
   bevel: { linewidth: 2, onFill: 0xd8dc1a, bare: 0xd8dc1a },
 };
+const CRACK_COLOR = 0xff2f4f, CRACK_LINEWIDTH = 2.5;
 const SKY_COLOR = 0xcfe0ff, GROUND_COLOR = 0x2a2433, SKY_INTENSITY = 0.9;
 const SUN_COLOR = 0xfff1d6, SUN_INTENSITY = 4, SUN_DIR = new THREE.Vector3(-1, 0.5, 0.35).normalize();
 const SHADOW_MAP_SIZE = 2048;
@@ -68,25 +69,33 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     const lineMaterials = Object.fromEntries(
       Object.entries(LINES).map(([name, { linewidth }]) => [name, new LineMaterial({ linewidth })]));
 
+    const crackMaterial = new THREE.MeshBasicMaterial({ color: CRACK_COLOR, side: THREE.DoubleSide });
+    const crackLineMaterial = new LineMaterial({ color: CRACK_COLOR, linewidth: CRACK_LINEWIDTH });
+
     let seeds = worldSeeds(state.seed);
     const world = new THREE.Group();
     scene.add(world);
 
     /** The pieces each chunk of BEVEL_CHUNKS draws, in that order. */
     const readChunks = () => {
-      const s = new wasm.WasmSettings(...seeds), beveled = state.bevel !== "off";
-      s.set_radius_ratios(Math.max(0, state.size - state.sizeNoise), Math.min(1, state.size + state.sizeNoise));
-      s.set_heights(state.height, HEIGHT_SCALE);
-      if (beveled) s.set_bevel(state.angle, state.bevel === "higher");
       const loaded = new Set(BEVEL_CHUNKS.map((c) => chunkKey(...c)));
-      const chunks = BEVEL_CHUNKS.map((coord) => chunkPieces({
-        own: wasm.chunk_own_tris(s, CHUNK_RADIUS, ...coord),
-        seam: wasm.chunk_entangled_seam_tris(s, CHUNK_RADIUS, ...coord),
-        seamCounts: wasm.chunk_entangled_seam_counts(s, CHUNK_RADIUS, ...coord),
-        seamKeys: wasm.chunk_entangled_seam_keys(s, CHUNK_RADIUS, ...coord),
-      }, coord, loaded, beveled));
-      s.free();
-      return chunks;
+      return BEVEL_CHUNKS.map((coord, i) => {
+        // Only the bevel may differ per chunk; the rest makes the cells line up.
+        const [bevel, angle] = state.perChunk
+          ? [state[`bevel${i}`], state[`angle${i}`]] : [state.bevel, state.angle];
+        const s = new wasm.WasmSettings(...seeds), beveled = bevel !== "none";
+        s.set_radius_ratios(Math.max(0, state.size - state.sizeNoise), Math.min(1, state.size + state.sizeNoise));
+        s.set_heights(state.height, HEIGHT_SCALE);
+        if (beveled) s.set_bevel(angle, bevel === "higher");
+        const pieces = chunkPieces({
+          own: wasm.chunk_own_tris(s, CHUNK_RADIUS, ...coord),
+          seam: wasm.chunk_entangled_seam_tris(s, CHUNK_RADIUS, ...coord),
+          seamCounts: wasm.chunk_entangled_seam_counts(s, CHUNK_RADIUS, ...coord),
+          seamKeys: wasm.chunk_entangled_seam_keys(s, CHUNK_RADIUS, ...coord),
+        }, coord, loaded, beveled);
+        s.free();
+        return pieces;
+      });
     };
 
     const triColor = (role, chunkColor) => (role === "centre"
@@ -94,7 +103,7 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
 
     /** One color per corner; tris share no vertices, so each keeps its own. */
     const colorAttribute = (roles, i) => new THREE.Float32BufferAttribute(roles.flatMap((role) => {
-      const c = triColor(role, CHUNK_COLORS[state.tint ? i : 0]).toArray();
+      const c = triColor(role, TINTS[state.tint ? i : 0]).toArray();
       return [...c, ...c, ...c];
     }), 3);
 
@@ -114,6 +123,19 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
       }
     };
 
+    /** Plug each crack with a red sliver, and outline it so that thin ones show too. */
+    const addCracks = (cracks) => {
+      if (!cracks.length) return;
+      const tris = cracks.flatMap(({ ends: [a, b], middles: [m, n] }) => [a, m, n, m, b, n].flat());
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(tris, 3));
+      const lines = cracks.flatMap(({ ends: [a, b], middles: [m, n] }) => [a, m, m, b, a, n, n, b].flat());
+      world.add(
+        new THREE.Mesh(geometry, crackMaterial),
+        new LineSegments2(new LineSegmentsGeometry().setPositions(lines), crackLineMaterial),
+      );
+    };
+
     const fills = () => world.children.filter((o) => o.userData.roles);
 
     /** Aim the sun at the surface, with a shadow frustum that just holds it. */
@@ -131,6 +153,7 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
       lineMaterials.outline.visible = lineMaterials.bevel.visible = state.lines;
       lineMaterials.diagonals.visible = state.diagonals;
       fillMaterial.visible = state.fill;
+      crackMaterial.visible = crackLineMaterial.visible = state.cracks;
       for (const [name, { onFill, bare }] of Object.entries(LINES)) {
         lineMaterials[name].color.set(state.fill ? onFill : bare);
       }
@@ -139,12 +162,14 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     const rebuild = () => {
       world.children.forEach((o) => o.geometry.dispose());
       world.clear();
-      const chunks = readChunks();
+      const chunks = readChunks(), cracks = findCracks(chunks.flat());
       chunks.forEach(addChunk);
+      addCracks(cracks);
       aimSun();
       const tris = fills().map((f) => f.geometry.attributes.position.array);
       const count = tris.reduce((n, t) => n + t.length / 9, 0);
-      statsEl.textContent = `${chunks.length} chunks × 7 cells, one seed · ${count} tris · ${duplicateTris(tris)} drawn twice`;
+      statsEl.textContent = `${chunks.length} chunks × 7 cells, one seed · ${count} tris · ${duplicateTris(tris)} drawn twice · ${cracks.length
+        ? `${cracks.length} cracks, tallest ${Math.max(...cracks.map((c) => c.height)).toFixed(2)}` : "no cracks"}`;
     };
 
     /** Point the camera at the surface along `dir`, just far enough to fit it. */
@@ -188,6 +213,7 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
       setToggle(key, on) {
         state[key] = on;
         refresh();
+        if (key === "perChunk") rebuild();
         if (key === "tint") {
           fills().forEach(({ geometry, userData: { roles, i } }) => geometry.setAttribute("color", colorAttribute(roles, i)));
         }
