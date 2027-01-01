@@ -38,8 +38,7 @@
         <legend>bevel</legend>
         <label class="row"><span>slope from cell</span>
           <select id="ctl-bevel">
-            <option value="both" selected>both</option>
-            <option value="higher">higher</option>
+            <option value="higher" selected>higher</option>
             <option value="lower">lower</option>
             <option value="off">off</option>
           </select>
@@ -72,9 +71,10 @@
       <fieldset>
         <legend>view</legend>
         <div class="toggle-grid">
-          <button id="btn-diagonals" type="button" class="on">diagonals</button>
-          <button id="btn-fill" type="button">fill</button>
-          <button id="btn-xray" type="button">see through</button>
+          <button id="btn-tint" type="button" class="on">tint chunks</button>
+          <button id="btn-fill" type="button" class="on">fill</button>
+          <button id="btn-lines" type="button" class="on">lines</button>
+          <button id="btn-diagonals" type="button">diagonals</button>
         </div>
       </fieldset>
     </aside>
@@ -85,7 +85,7 @@
     <span class="sep">·</span>
     scroll to zoom
     <span class="sep">·</span>
-    blue: cells and bridges
+    three chunks, one seed, one surface
     <span class="sep">·</span>
     yellow: the edges a bevel adds
   </p>
