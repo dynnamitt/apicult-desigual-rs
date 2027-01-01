@@ -77,7 +77,7 @@ pub struct Bevel {
 }
 
 /// Tris per gap quad and per junction, without and with a [`Bevel`].
-pub(crate) const fn gap_piece_tris(beveled: bool) -> (usize, usize) {
+pub(crate) fn gap_piece_tris(beveled: bool) -> (usize, usize) {
     if beveled { (4, 4) } else { (2, 1) }
 }
 
@@ -684,8 +684,8 @@ impl HGridLayout {
             let c = nb_corner(n1_idx);
             let d = corners[v1_idx as usize];
             if let Some(bevel) = self.bevel {
-                let m = self.bevel_point(bevel, (cell, a), (nb_cell, b));
-                let n = self.bevel_point(bevel, (cell, d), (nb_cell, c));
+                let m = self.bevel_point(bevel, (a, radius), (b, nb_cell.radius));
+                let n = self.bevel_point(bevel, (d, radius), (c, nb_cell.radius));
                 out.extend([[a, m, n], [a, n, d], [m, b, c], [m, c, n]]);
             } else {
                 out.extend([[a, b, c], [a, c, d]]);
@@ -703,11 +703,10 @@ impl HGridLayout {
             {
                 let v0 = corners[v_idx as usize];
                 if let Some(bevel) = self.bevel {
-                    let (a, b, c) =
-                        ((cell, v0), (self.cells[coords[1]], v1), (self.cells[coords[2]], v2));
-                    let ab = self.bevel_point(bevel, a, b);
-                    let bc = self.bevel_point(bevel, b, c);
-                    let ca = self.bevel_point(bevel, c, a);
+                    let (r1, r2) = (self.cells[coords[1]].radius, self.cells[coords[2]].radius);
+                    let ab = self.bevel_point(bevel, (v0, radius), (v1, r1));
+                    let bc = self.bevel_point(bevel, (v1, r1), (v2, r2));
+                    let ca = self.bevel_point(bevel, (v2, r2), (v0, radius));
                     out.extend([[v0, ab, ca], [ab, v1, bc], [ca, bc, v2], [ab, bc, ca]]);
                 } else {
                     out.push([v0, v1, v2]);
@@ -722,17 +721,18 @@ impl HGridLayout {
         )
     }
 
-    /// Where the bevel's middle edge meets the bridge between corner `va` of
-    /// cell `a` and the facing corner `vb` of its neighbour `b`. Bit-exact the
-    /// same with `a` and `b` swapped, so every quad, junction and chunk sharing
-    /// the bridge computes the same point.
-    fn bevel_point(&self, bevel: Bevel, (a, va): (HexCell, Vec3), (b, vb): (HexCell, Vec3)) -> Vec3 {
+    /// Where the bevel's middle edge meets the bridge between two facing cell
+    /// corners, each given with its cell's radius. Bit-exact the same with the
+    /// two swapped, so every quad, junction and chunk sharing the bridge
+    /// computes the same point.
+    fn bevel_point(&self, bevel: Bevel, (a, a_radius): (Vec3, f32), (b, b_radius): (Vec3, f32)) -> Vec3 {
+        // A corner sits at its cell's height.
         let from = match bevel.from {
-            BevelFrom::Higher => a.height.max(b.height),
-            BevelFrom::Lower => a.height.min(b.height),
+            BevelFrom::Higher => a.y.max(b.y),
+            BevelFrom::Lower => a.y.min(b.y),
         };
-        let half_gap = math::half_gap_width(self.nominal_hex_radius(), a.radius + b.radius);
-        let mid = (va + vb) / 2.0;
+        let half_gap = math::half_gap_width(self.nominal_hex_radius(), a_radius, b_radius);
+        let mid = (a + b) / 2.0;
         Vec3::new(mid.x, from - bevel.angle_deg.to_radians().tan() * half_gap, mid.z)
     }
 
@@ -1017,7 +1017,13 @@ mod tests {
         let g = default_settings();
         let grid = HGridLayout::new(&g, 2);
         let chunk = HGridLayout::for_chunk(&g, Hex::new(1, -1), 2, &[]).unwrap();
-        for layout in [&grid, &chunk] {
+        let b = beveled(BevelFrom::Lower);
+        let beveled_grid = HGridLayout::new(&b, 2);
+        let beveled_chunk = HGridLayout::for_chunk(&b, Hex::new(1, -1), 2, &[]).unwrap();
+        for hex in beveled_chunk.own_cells() {
+            assert_eq!(beveled_chunk.owned_counts(hex), (6, 12, 8), "{hex:?}");
+        }
+        for layout in [&grid, &chunk, &beveled_grid, &beveled_chunk] {
             // Own, entangled and border cells, and a ring of cells outside.
             for hex in shapes::hexagon(layout.center(), layout.grid_radius() + 1) {
                 let mut out = Vec::new();
@@ -1299,11 +1305,9 @@ mod tests {
             let single = layout.all_tris();
 
             let key = |t: &[Vec3; 3]| {
-                let mut bits: [[u32; 3]; 3] = std::array::from_fn(|i| {
-                    [t[i].x.to_bits(), t[i].y.to_bits(), t[i].z.to_bits()]
-                });
-                bits.sort();
-                bits
+                let mut corners = t.map(bits);
+                corners.sort();
+                corners
             };
             let mut a: Vec<_> = combined.iter().map(key).collect();
             let mut b: Vec<_> = single.iter().map(key).collect();
@@ -1406,15 +1410,29 @@ mod tests {
     }
 
     #[test]
-    fn owned_counts_match_owned_tris_into_with_a_bevel() {
-        let chunk = HGridLayout::for_chunk(&beveled(BevelFrom::Lower), Hex::new(1, -1), 2, &[]);
-        let chunk = chunk.unwrap();
-        for hex in shapes::hexagon(chunk.center(), chunk.grid_radius() + 1) {
-            let counts = chunk.owned_tris_into(hex, &mut Vec::new());
-            assert_eq!(chunk.owned_counts(hex), counts, "{hex:?}");
+    fn bevel_tri_order_is_as_documented() {
+        // web/hex-bevel.js tells the lines apart by this order (`owned_tris_into`'s docs).
+        let plain = HGridLayout::new(&default_settings(), 1);
+        let bevel = HGridLayout::new(&beveled(BevelFrom::Lower), 1);
+        let (mut outlines, mut tris) = (Vec::new(), Vec::new());
+        plain.owned_tris_into(Hex::ZERO, &mut outlines);
+        bevel.owned_tris_into(Hex::ZERO, &mut tris);
+        let (faces, gaps) = tris.split_at(6);
+        assert_eq!(faces, &outlines[..6]);
+        // Middle points: in plan halfway along a bridge; the height is tested above.
+        let halfway = |p: Vec3, a: Vec3, b: Vec3| Vec2::new(p.x, p.z) == Vec2::new(a.x + b.x, a.z + b.z) / 2.0;
+
+        let (quads, junctions) = gaps.split_at(12);
+        for (q, outline) in quads.chunks(4).zip(outlines[6..12].chunks(2)) {
+            let ([a, b, c], [_, _, d]) = (outline[0], outline[1]);
+            let [_, m, n] = q[0];
+            assert!(halfway(m, a, b) && halfway(n, d, c));
+            assert_eq!(q, [[a, m, n], [a, n, d], [m, b, c], [m, c, n]]);
         }
-        for hex in chunk.own_cells() {
-            assert_eq!(chunk.owned_counts(hex), (6, 12, 8), "{hex:?}");
+        for (j, &[a, b, c]) in junctions.chunks(4).zip(&outlines[12..]) {
+            let [ab, bc, ca] = j[3];
+            assert!(halfway(ab, a, b) && halfway(bc, b, c) && halfway(ca, c, a));
+            assert_eq!(j, [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
         }
     }
 

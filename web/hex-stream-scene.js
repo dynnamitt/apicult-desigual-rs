@@ -1,12 +1,12 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { weldedMesh } from "./three-weld.js";
-import { showError, needsResize, runFrames } from "./canvas.js";
+import { showError, resizeToCanvas, runFrames } from "./canvas.js";
 import {
   CHUNK_DIRS, chunkKey, footprint, stepFootprint, chunkCenter, nearestStep,
   visibleSeamGroups, groupSeams, duplicateTris, advancePos, clampChunkRadius, advanceFade, ageGhost, chunkHash,
 } from "./hex-stream.js";
-import { randomU32, seedSequence } from "./seed.js";
+import { worldSeeds } from "./seed.js";
 
 const BG_COLOR = 0x0a0e1a;
 const FILL_COLOR = 0x66cc99, SEAM_COLOR = 0xffb347;
@@ -57,7 +57,7 @@ const disposeMesh = (group, mesh) => {
  * @param {HTMLElement} statsEl
  * @param {object} opts
  * @param {object} opts.initialSettings `STREAM_SCHEMA` snapshot.
- * @param {object} opts.wasm the wasm module's chunk functions: `chunk_own_tris`,
+ * @param {object} opts.wasm the wasm module's `WasmSettings` and chunk functions: `chunk_own_tris`,
  *   `chunk_entangled_seam_tris`, `chunk_entangled_seam_keys`, `chunk_center`.
  * @returns {{regenerate: (s: object) => void, updateLive: (s: object) => void,
  *   setToggle: (k: string, on: boolean) => void}}
@@ -86,7 +86,7 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     const group = new THREE.Group();
     scene.add(group);
 
-    let world = null; // { radius, hSeed, rSeed }: one per build, so every chunk fits
+    let world = null; // { radius, settings: WasmSettings }: one per build, so every chunk fits
     let loaded = new Map(); // chunkKey → { coord, owned: Mesh, seams: {mesh, tris}[], keys, fade, ghost }
     let anchor = [0, 0], pos = [0, 0], u = [0, 0], v = [0, 0], steps = 0;
     let overlaps = 0;
@@ -99,14 +99,14 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     });
 
     const buildChunk = (coord, alpha = 1) => {
-      const { radius, hSeed, rSeed } = world;
+      const { radius, settings } = world;
       const [q, r] = coord;
-      const own = wasm.chunk_own_tris(radius, hSeed, rSeed, q, r);
+      const own = wasm.chunk_own_tris(settings, radius, q, r);
       const owned = new THREE.Mesh(weldedMesh(own), material(chunkColor(coord)));
       group.add(owned);
       const { keys, groups } = groupSeams(
-        wasm.chunk_entangled_seam_keys(radius, q, r),
-        wasm.chunk_entangled_seam_tris(radius, hSeed, rSeed, q, r),
+        wasm.chunk_entangled_seam_keys(settings, radius, q, r),
+        wasm.chunk_entangled_seam_tris(settings, radius, q, r),
       );
       const seams = groups.map((tris) => {
         const mesh = new THREE.Mesh(weldedMesh(tris), material(SEAM_COLOR));
@@ -177,10 +177,8 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     };
 
     const buildWorld = () => {
-      const [hSeed, rSeed] = state.seed === null
-        ? [randomU32(), randomU32()]
-        : seedSequence(state.seed, 2);
-      world = { radius: clampChunkRadius(state.chunkRadius), hSeed, rSeed };
+      world?.settings.free();
+      world = { radius: clampChunkRadius(state.chunkRadius), settings: new wasm.WasmSettings(...worldSeeds(state.seed)) };
       anchor = [0, 0];
       pos = [0, 0];
       steps = 0;
@@ -215,12 +213,7 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     const clock = new THREE.Clock();
     runFrames(canvas, "stream frame failed", (now) => {
       const dt = clock.getDelta();
-      if (needsResize(canvas, renderer.getPixelRatio())) {
-        const w = canvas.clientWidth, h = canvas.clientHeight;
-        renderer.setSize(w, h, false);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-      }
+      resizeToCanvas(canvas, renderer, camera);
       if (state.speed > 0) {
         const dirVec = chunkCenter(CHUNK_DIRS[state.direction], u, v);
         pos = advancePos(pos, dirVec, state.speed, dt, chunkCenter(anchor, u, v));

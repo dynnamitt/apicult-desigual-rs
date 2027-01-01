@@ -4,9 +4,9 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { weldedMesh } from "./three-weld.js";
-import { showError, needsResize, runFrames } from "./canvas.js";
-import { VARIANTS, wireLines } from "./hex-bevel.js";
-import { randomU32, seedSequence } from "./seed.js";
+import { showError, resizeToCanvas, runFrames } from "./canvas.js";
+import { wireLines } from "./hex-bevel.js";
+import { worldSeeds } from "./seed.js";
 
 const BG_COLOR = 0x0a0e1a, FILL_COLOR = 0x141c30;
 // Blue for what was there, yellow for what the bevel adds (issue #55).
@@ -47,7 +47,8 @@ const label = (text) => {
  * @param {HTMLElement} statsEl
  * @param {object} opts
  * @param {object} opts.initialSettings `BEVEL_SCHEMA` snapshot.
- * @param {object} opts.wasm `WasmSettings`, `WasmLayout`.
+ * @param {object} opts.wasm `WasmSettings`, `chunk_own_tris`, `chunk_entangled_seam_tris`,
+ *   `chunk_entangled_seam_counts`.
  */
 export function mount(canvas, statsEl, { initialSettings, wasm }) {
   try {
@@ -61,75 +62,68 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
 
-    let seeds = null;
-    let chunks = []; // one THREE.Group per variant
+    // Materials and labels outlive the chunks: a live edit rebuilds geometry, never a shader.
+    // The fill is always there, so near lines hide far ones; `fill` off paints it in the background colour.
+    const fillMaterial = new THREE.MeshBasicMaterial({
+      side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
+    });
+    const lineMaterials = Object.fromEntries(
+      Object.entries(LINES).map(([name, look]) => [name, new LineMaterial(look)]));
+    const labels = Object.fromEntries(
+      Object.entries(LABELS).map(([variant, text]) => [variant, label(text)]));
 
-    const rollSeeds = () => {
-      seeds = state.seed === null ? [randomU32(), randomU32()] : seedSequence(state.seed, 2);
-    };
+    let seeds = worldSeeds(state.seed);
+    let chunks = []; // one THREE.Group per variant
 
     const readChunk = (variant) => {
       const s = new wasm.WasmSettings(...seeds);
       s.set_radius_ratios(Math.max(0, state.size - state.sizeNoise), Math.min(1, state.size + state.sizeNoise));
       s.set_heights(state.height, HEIGHT_SCALE);
       if (variant !== "off") s.set_bevel(state.angle, variant === "higher");
-      const layout = wasm.WasmLayout.for_chunk(s, CHUNK_RADIUS, 0, 0);
       const chunk = {
-        own: layout.own_tris(), seam: layout.entangled_seam_tris(), seamCounts: layout.entangled_seam_counts(),
-        all: layout.tris(),
+        own: wasm.chunk_own_tris(s, CHUNK_RADIUS, 0, 0),
+        seam: wasm.chunk_entangled_seam_tris(s, CHUNK_RADIUS, 0, 0),
+        seamCounts: wasm.chunk_entangled_seam_counts(s, CHUNK_RADIUS, 0, 0),
       };
-      layout.free();
       s.free();
       return chunk;
     };
 
     const buildChunk = (variant) => {
       const chunk = readChunk(variant), group = new THREE.Group();
-      // Always there, so near lines hide far ones; `fill` off paints it in the background colour.
-      const fill = new THREE.Mesh(weldedMesh(chunk.all), new THREE.MeshBasicMaterial({
-        side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
-      }));
-      fill.name = "fill";
-      group.add(fill);
+      const geometry = weldedMesh(Float32Array.of(...chunk.own, ...chunk.seam)), box = geometry.boundingBox;
+      group.add(new THREE.Mesh(geometry, fillMaterial));
       for (const [name, positions] of Object.entries(wireLines(chunk, variant !== "off"))) {
         if (!positions.length) continue;
-        const lines = new LineSegments2(
-          new LineSegmentsGeometry().setPositions(positions), new LineMaterial(LINES[name]));
-        lines.name = name;
-        group.add(lines);
+        group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(positions), lineMaterials[name]));
       }
-      const box = new THREE.Box3().setFromObject(fill), name = label(LABELS[variant]);
-      name.position.set(0, box.min.y, box.max.z + LABEL_HEIGHT);
-      group.add(name);
-      group.userData = { tris: chunk.all.length / 9, size: box.getSize(new THREE.Vector3()) };
+      const caption = labels[variant];
+      caption.position.set(0, box.min.y, box.max.z + LABEL_HEIGHT);
+      group.add(caption);
+      group.userData = { tris: geometry.index.count / 3, size: box.getSize(new THREE.Vector3()) };
       return group;
     };
 
-    const refresh = () => chunks.forEach((g) => g.children.forEach((o) => {
-      if (o.name === "diagonals") o.visible = state.diagonals;
-      if (o.name === "fill") {
-        o.material.color.set(state.fill ? FILL_COLOR : BG_COLOR);
-        o.visible = !state.xray;
-      }
-    }));
-
-    const dropChunks = () => {
-      chunks.forEach((g) => {
-        scene.remove(g);
-        g.children.forEach((o) => { o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose(); });
-      });
-      chunks = [];
+    const refresh = () => {
+      lineMaterials.diagonals.visible = state.diagonals;
+      fillMaterial.visible = !state.xray;
+      fillMaterial.color.set(state.fill ? FILL_COLOR : BG_COLOR);
     };
+
+    const dropChunks = () => chunks.forEach((g) => {
+      scene.remove(g);
+      // Sprites share one geometry inside three.js, and the labels are kept.
+      g.children.filter((o) => !o.isSprite).forEach((o) => o.geometry.dispose());
+    });
 
     const rebuild = () => {
       dropChunks();
-      const variants = VARIANTS[state.bevel];
+      const variants = state.bevel === "both" ? ["higher", "lower"] : [state.bevel];
       chunks = variants.map(buildChunk);
       // Side by side on a wide canvas, one behind the other on a tall one.
       const axis = camera.aspect >= 1 ? "x" : "z";
       const step = chunks[0].userData.size[axis] + (axis === "x" ? 1 : 3) * LABEL_HEIGHT;
       chunks.forEach((g, i) => { g.position[axis] = (i - (chunks.length - 1) / 2) * step; scene.add(g); });
-      refresh();
       statsEl.textContent = `chunk of 7 cells and every gap around it · ${variants
         .map((v, i) => `${LABELS[v]}: ${chunks[i].userData.tris} tris`).join(" · ")}`;
     };
@@ -152,17 +146,12 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
       camera.position.copy(center).addScaledVector(dir, dist);
     };
 
-    rollSeeds();
+    refresh();
     rebuild();
     fit(CAMERA_DIR);
 
     runFrames(canvas, "bevel frame failed", () => {
-      if (needsResize(canvas, renderer.getPixelRatio())) {
-        const w = canvas.clientWidth, h = canvas.clientHeight;
-        renderer.setSize(w, h, false);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-      }
+      resizeToCanvas(canvas, renderer, camera);
       controls.update();
       renderer.render(scene, camera);
     });
@@ -170,7 +159,7 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     return {
       regenerate(settings) {
         Object.assign(state, settings);
-        rollSeeds();
+        seeds = worldSeeds(state.seed);
         rebuild();
       },
       updateLive(settings) {

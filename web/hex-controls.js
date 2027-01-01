@@ -100,8 +100,7 @@ const clampToInput = (v, el) => (typeof v === "number" && Number.isFinite(v)
 
 /** A number, or 0 for an empty or half-typed box: these fields feed geometry, where NaN would break the whole chunk. */
 function parseNumber(raw) {
-  const n = Number.parseFloat(raw);
-  return Number.isFinite(n) ? n : 0;
+  return Number.parseFloat(raw) || 0;
 }
 
 function parseSeed(raw) {

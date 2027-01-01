@@ -7,23 +7,15 @@
 const FLOATS_PER_TRI = 9;
 const FACE_TRIS = 6, QUADS_PER_CELL = 3, JUNCTIONS_PER_CELL = 2;
 
-/** What the page draws side by side for each `bevel` choice. */
-export const VARIANTS = {
-  both: ["higher", "lower"],
-  higher: ["higher"],
-  lower: ["lower"],
-  off: ["off"],
-};
-
 /**
  * Split a chunk's tris into the lines of its wireframe.
  *
  * @param {object} chunk
- * @param {Float32Array} chunk.own `own_tris()`: per own cell, 6 face tris, 3 gap quads, 2 junctions.
- * @param {Float32Array} chunk.seam `entangled_seam_tris()`: per ring cell, its quads then its junctions.
- * @param {ArrayLike<number>} chunk.seamCounts `entangled_seam_counts()`: `[quad_tris, junction_tris, …]`.
+ * @param {Float32Array} chunk.own `chunk_own_tris`: per own cell, 6 face tris, 3 gap quads, 2 junctions.
+ * @param {Float32Array} chunk.seam `chunk_entangled_seam_tris`: per ring cell, its quads then its junctions.
+ * @param {ArrayLike<number>} chunk.seamCounts `chunk_entangled_seam_counts`: `[quad_tris, junction_tris, …]`.
  * @param {boolean} beveled 4 tris per quad and junction instead of 2 and 1.
- * @returns {{outline: Float32Array, bevel: Float32Array, diagonals: Float32Array}}
+ * @returns {{outline: number[], bevel: number[], diagonals: number[]}}
  *   Segments of 6 floats. `outline`: cell rims and the bridges across gaps.
  *   `bevel`: each quad's middle edge and each junction's centre tri.
  *   `diagonals`: face spokes and quad diagonals.
@@ -69,9 +61,5 @@ export function wireLines({ own, seam, seamCounts }, beveled) {
   }
   for (let i = 0, t = 0; i < seamCounts.length; i += 2) t = gaps(seam, t, seamCounts[i], seamCounts[i + 1]);
 
-  return {
-    outline: Float32Array.from(outline),
-    bevel: Float32Array.from(bevel),
-    diagonals: Float32Array.from(diagonals),
-  };
+  return { outline, bevel, diagonals };
 }

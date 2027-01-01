@@ -1,7 +1,7 @@
 /** `node --test web/canvas.test.mjs` */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { needsResize, runFrames } from "./canvas.js";
+import { needsResize, resizeToCanvas, runFrames } from "./canvas.js";
 
 // Pixel 5 emulation: 351×424 CSS px at devicePixelRatio 3.
 const css = { clientWidth: 351, clientHeight: 424 };
@@ -18,6 +18,16 @@ test("needsResize is true when the CSS size or the pixel ratio changes", () => {
 
 test("needsResize floors fractional ratios the way renderer.setSize does", () => {
   assert.equal(needsResize({ ...css, width: Math.floor(351 * 1.5), height: Math.floor(424 * 1.5) }, 1.5), false);
+});
+
+test("resizeToCanvas resizes the renderer and camera only when the canvas changed", () => {
+  const calls = [];
+  const renderer = { getPixelRatio: () => 1, setSize: (...a) => calls.push(a) };
+  const camera = { aspect: 1, updateProjectionMatrix: () => calls.push("projection") };
+  resizeToCanvas({ ...css, width: 351, height: 424 }, renderer, camera);
+  assert.deepEqual([calls, camera.aspect], [[], 1]);
+  resizeToCanvas({ ...css, width: 300, height: 424 }, renderer, camera);
+  assert.deepEqual([calls, camera.aspect], [[[351, 424, false], "projection"], 351 / 424]);
 });
 
 test("runFrames shows a throwing frame's error once, keeps looping, and clears it on recovery", () => {

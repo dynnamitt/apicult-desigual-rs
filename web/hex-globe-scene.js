@@ -1,13 +1,13 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { weldedMesh } from "./three-weld.js";
-import { showError, needsResize, runFrames } from "./canvas.js";
+import { showError, resizeToCanvas, runFrames } from "./canvas.js";
 import { chunkHash, chunkKey, groupSeams, visibleSeamGroups, CHUNK_DIRS, MAX_CHUNK_RADIUS } from "./hex-stream.js";
 import {
   GLOBE_FACES, GLOBE_EDGES, GLOBE_LOADED, TRIS_PER_CELL, FACE_TRIS,
   isHoleChunk, globeMap, liftTris, edgeLine, gapPieces, auditSeams,
 } from "./hex-globe.js";
-import { randomU32, seedSequence } from "./seed.js";
+import { worldSeeds } from "./seed.js";
 
 const BG_COLOR = 0x0a0e1a;
 const FILL_COLOR = 0x66cc99, RIM_COLOR = 0xffb347, CUT_COLOR = 0xff4d4d;
@@ -62,7 +62,7 @@ const setPositions = (mesh, tris) => {
  * @param {HTMLElement} statsEl
  * @param {object} opts
  * @param {object} opts.initialSettings `GLOBE_SCHEMA` snapshot.
- * @param {object} opts.wasm `chunk_own_tris`, `chunk_entangled_seam_tris`,
+ * @param {object} opts.wasm `WasmSettings`, `chunk_own_tris`, `chunk_entangled_seam_tris`,
  *   `chunk_entangled_seam_keys`, `chunk_center`.
  */
 export function mount(canvas, statsEl, { initialSettings, wasm }) {
@@ -139,12 +139,12 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     };
 
     /** Gap ownership on every chunk side: needs each face chunk's own cells and those of its 6 lattice neighbours. */
-    const auditWorld = (radius, hSeed, rSeed, ownBuffers) => {
+    const auditWorld = (settings, radius, ownBuffers) => {
       const cellsCache = new Map();
       const cellsOf = (q, r) => {
         const k = chunkKey(q, r);
         if (!cellsCache.has(k)) {
-          const s = wasm.chunk_own_cell_states(radius, hSeed, rSeed, q, r), out = [];
+          const s = wasm.chunk_own_cell_states(settings, radius, q, r), out = [];
           for (let i = 0; i < s.length; i += 4) out.push([s[i], s[i + 1]]);
           cellsCache.set(k, out);
         }
@@ -162,20 +162,20 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     };
 
     const buildWorld = () => {
-      const [hSeed, rSeed] = state.seed === null ? [randomU32(), randomU32()] : seedSequence(state.seed, 2);
+      const settings = new wasm.WasmSettings(...worldSeeds(state.seed));
       const radius = Math.max(0, Math.min(MAX_CHUNK_RADIUS, state.chunkRadius | 0));
       const u = Array.from(wasm.chunk_center(radius, 1, 0)), v = Array.from(wasm.chunk_center(radius, 0, 1));
       map = globeMap(u, v);
       const ownBuffers = [];
       chunks = GLOBE_FACES.map((f, fi) => {
         const [q, r] = f.chunk;
-        const ownTris = wasm.chunk_own_tris(radius, hSeed, rSeed, q, r), parts = splitOwn(ownTris);
+        const ownTris = wasm.chunk_own_tris(settings, radius, q, r), parts = splitOwn(ownTris);
         ownBuffers.push(ownTris);
         const own = meshFor(parts.faces, fi, chunkColor(f.chunk)), gaps = meshFor(parts.gaps, fi, gapColor(f.chunk));
         // Seams owned by a hole chunk line the hole; seams owned by a face chunk are its own tris.
         const { keys, groups } = groupSeams(
-          wasm.chunk_entangled_seam_keys(radius, q, r),
-          wasm.chunk_entangled_seam_tris(radius, hSeed, rSeed, q, r),
+          wasm.chunk_entangled_seam_keys(settings, radius, q, r),
+          wasm.chunk_entangled_seam_tris(settings, radius, q, r),
         );
         const shown = new Set(visibleSeamGroups(keys, f.chunk, GLOBE_LOADED));
         const rims = groups.flatMap((tris, i) => {
@@ -190,7 +190,8 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
       const own = chunks.reduce((n, c) => n + c.tris, 0);
       const rim = chunks.reduce((n, c) => n + c.rims.reduce((m, s) => m + s.tris.length / 9, 0), 0);
       const cells = 3 * radius * radius + 3 * radius + 1;
-      const audit = auditWorld(radius, hSeed, rSeed, ownBuffers);
+      const audit = auditWorld(settings, radius, ownBuffers);
+      settings.free();
       const line = (label, x) => {
         const part = (name, y) => (y.missing || y.doubled
           ? `${name} ${y.ok}/${y.ok + y.missing + y.doubled} once, ${y.missing} missing, ${y.doubled} doubled`
@@ -221,12 +222,7 @@ export function mount(canvas, statsEl, { initialSettings, wasm }) {
     buildWorld();
 
     runFrames(canvas, "globe frame failed", () => {
-      if (needsResize(canvas, renderer.getPixelRatio())) {
-        const w = canvas.clientWidth, h = canvas.clientHeight;
-        renderer.setSize(w, h, false);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-      }
+      resizeToCanvas(canvas, renderer, camera);
       if (state.spin) group.rotation.y += 0.002;
       controls.update();
       renderer.render(scene, camera);
