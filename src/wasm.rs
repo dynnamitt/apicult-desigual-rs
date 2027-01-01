@@ -22,13 +22,18 @@
 //! Chunks cross as stateless functions, one per layout function (the
 //! streams the `chunk` module docs describe): each call builds chunk `(q, r)` from the
 //! seeds and returns one flat buffer. The treadmill groups seams itself.
+//!
+//! `WasmSettings` and `WasmLayout::for_chunk` are for the bevel page, which
+//! also edits the size range, the heights and the bevel.
 
 use glam::Vec3;
 use hexx::Hex;
 use wasm_bindgen::prelude::*;
 
 use crate::chunk::entangled_seam_keys;
-use crate::layout::{ChunkError, HGridLayout, HGridSettings, chunk_center_hex};
+use crate::layout::{
+    Bevel, BevelFrom, ChunkError, HGridLayout, HGridSettings, chunk_center_hex,
+};
 
 /// Project defaults with the two noise seeds the pages choose.
 fn seeded(height_seed: u32, radius_seed: u32) -> HGridSettings {
@@ -36,6 +41,42 @@ fn seeded(height_seed: u32, radius_seed: u32) -> HGridSettings {
     g.height_noise.seed = height_seed;
     g.radius_noise.seed = radius_seed;
     g
+}
+
+/// `HGridSettings` a page can edit before building a layout from it: project
+/// defaults plus the two noise seeds, then whatever the setters change.
+#[wasm_bindgen]
+pub struct WasmSettings {
+    inner: HGridSettings,
+}
+
+#[wasm_bindgen]
+impl WasmSettings {
+    /// Project defaults with the two noise seeds.
+    #[wasm_bindgen(constructor)]
+    pub fn new(height_seed: u32, radius_seed: u32) -> Self {
+        Self { inner: seeded(height_seed, radius_seed) }
+    }
+
+    /// Cell radii range over `min..=max` of the full-size cell (`0.0..=1.0`).
+    pub fn set_radius_ratios(&mut self, min: f32, max: f32) {
+        self.inner.min_radius_ratio = min;
+        self.inner.max_radius_ratio = max;
+    }
+
+    /// Heights range over `0..=max_height` world units, varying over about
+    /// `scale` world units.
+    pub fn set_heights(&mut self, max_height: f32, scale: f64) {
+        self.inner.max_height = max_height;
+        self.inner.height_noise.scale = scale;
+    }
+
+    /// Bevel every gap at `angle_deg` (`0.0..90.0`), measured from the higher
+    /// cell of each gap, or from the lower one.
+    pub fn set_bevel(&mut self, angle_deg: f32, from_higher: bool) {
+        let from = if from_higher { BevelFrom::Higher } else { BevelFrom::Lower };
+        self.inner.bevel = Some(Bevel { angle_deg, from });
+    }
 }
 
 /// Opaque handle wrapping `HGridLayout`. Build once, query repeatedly.
@@ -53,6 +94,36 @@ impl WasmLayout {
         Self {
             inner: HGridLayout::new(&seeded(height_seed, radius_seed), radius),
         }
+    }
+
+    /// `HGridLayout::for_chunk` of chunk `(q, r)` with no edits.
+    ///
+    /// @throws when the chunk can't be built.
+    pub fn for_chunk(
+        settings: &WasmSettings,
+        chunk_radius: u32,
+        q: i32,
+        r: i32,
+    ) -> Result<WasmLayout, JsError> {
+        let inner = HGridLayout::for_chunk(&settings.inner, Hex::new(q, r), chunk_radius, &[]);
+        Ok(Self { inner: inner.map_err(js_error)? })
+    }
+
+    /// `HGridLayout::own_tris`, flat `n_tris * 9` floats.
+    pub fn own_tris(&self) -> Vec<f32> {
+        flatten_tris(&self.inner.own_tris())
+    }
+
+    /// `HGridLayout::entangled_seam_tris`, flat `n_tris * 9` floats.
+    pub fn entangled_seam_tris(&self) -> Vec<f32> {
+        flatten_tris(&self.inner.entangled_seam_tris())
+    }
+
+    /// `HGridLayout::entangled_seam_counts`, flat
+    /// `[quad_tris, junction_tris, …]` per entangled cell.
+    pub fn entangled_seam_counts(&self) -> Vec<u32> {
+        let counts = self.inner.entangled_seam_counts();
+        counts.iter().flat_map(|&(q, j)| [q as u32, j as u32]).collect()
     }
 
     /// Unified mesh stream: hex face fans, gap quad tris and junction tris.
@@ -171,7 +242,7 @@ pub fn chunk_entangled_seam_tris(
 /// @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
 #[wasm_bindgen]
 pub fn chunk_entangled_seam_keys(chunk_radius: u32, q: i32, r: i32) -> Result<Vec<i32>, JsError> {
-    let keys = entangled_seam_keys(Hex::new(q, r), chunk_radius).map_err(js_error)?;
+    let keys = entangled_seam_keys(Hex::new(q, r), chunk_radius, false).map_err(js_error)?;
     Ok(keys
         .iter()
         .flat_map(|k| {
@@ -255,5 +326,21 @@ mod tests {
             assert_eq!(chunk_center(CHUNK_RADIUS, q, r).unwrap(), vec![c.x, c.y]);
         }
         assert_eq!(chunk_center(CHUNK_RADIUS, 0, 0).unwrap(), vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn settings_reach_the_chunk() {
+        let mut s = WasmSettings::new(HEIGHT_SEED, RADIUS_SEED);
+        s.set_radius_ratios(0.7, 0.7);
+        s.set_heights(5.0, 20.0);
+        s.set_bevel(10.0, false);
+        let chunk = WasmLayout::for_chunk(&s, 1, 0, 0).unwrap();
+        for c in chunk.inner.own_cell_states() {
+            assert!((c.radius - 0.7 * s.inner.nominal_hex_radius).abs() < 1e-5, "{c:?}");
+            assert!((0.0..=5.0).contains(&c.height), "{c:?}");
+        }
+        assert_eq!(chunk.own_tris().len(), 7 * 26 * 9);
+        let seam_tris = chunk.entangled_seam_counts().iter().sum::<u32>() as usize;
+        assert_eq!(chunk.entangled_seam_tris().len(), seam_tris * 9);
     }
 }

@@ -7,7 +7,7 @@
 //! cut itself is stated on [`HGridLayout::owned_tris_into`]):
 //!
 //! - **own** — [`HGridLayout::own_tris`]: 14 tris per own cell (its
-//!   `tri_sequence`), in [`HGridLayout::own_cells`] order, with the cells'
+//!   `tri_sequence`; 26 with a [`Bevel`](crate::Bevel)), in [`HGridLayout::own_cells`] order, with the cells'
 //!   state in [`HGridLayout::own_cell_states`]. Across all chunks the own
 //!   streams cover the world with no overlap and no holes.
 //! - **entangled seams** — [`HGridLayout::entangled_seam_tris`]: the gaps that
@@ -33,7 +33,8 @@
 use hexx::Hex;
 
 use crate::layout::{
-    ChunkError, Delta, HGridLayout, HGridSettings, Override, chunk_center_hex, owned_gaps,
+    ChunkError, Delta, HGridLayout, HGridSettings, Override, chunk_center_hex, gap_piece_tris,
+    owned_gaps,
 };
 
 /// The cases every port of [`EntangledSeam::drawn`] is tested against:
@@ -95,18 +96,22 @@ impl EntangledSeam {
 /// The key of each of chunk `coord`'s entangled seam tris, parallel to
 /// [`HGridLayout::entangled_seam_tris`] of that chunk, from hex coordinates
 /// alone. Which tris exist depends only on the chunk's shape, not on heights
-/// or edits, so no layout is built.
+/// or edits, so no layout is built; a bevel only cuts each gap piece into more
+/// tris, all with the same key.
 ///
 /// Rejects the same chunks as [`HGridLayout::for_chunk`], with the same error.
 ///
 /// @param coord — the carrying chunk's coordinate on the chunk lattice.
 /// @param chunk_radius — rings of cells per chunk.
+/// @param beveled — whether the world's settings have a `bevel`.
 /// @returns one key per tri: per entangled cell, in `ring(chunk_radius + 1)`
 ///   order, its quad tris then its junction tris.
 pub fn entangled_seam_keys(
     coord: Hex,
     chunk_radius: u32,
+    beveled: bool,
 ) -> Result<Vec<EntangledSeam>, ChunkError> {
+    let (per_quad, per_junction) = gap_piece_tris(beveled);
     let r = chunk_radius;
     let center = chunk_center_hex(coord, r)?;
     let exists = |h: Hex| center.unsigned_distance_to(h) <= r + 1;
@@ -115,7 +120,7 @@ pub fn entangled_seam_keys(
     for hex in center.ring(r + 1) {
         let owner = hex.to_lower_res(r);
         let gaps = owned_gaps(hex, |nb| exists(nb) && !entangled(nb), exists);
-        let quad_tris = 2 * gaps.quads.iter().flatten().count();
+        let quad_tris = per_quad * gaps.quads.iter().flatten().count();
         keys.extend(std::iter::repeat_n(EntangledSeam { owner, also: None }, quad_tris));
         for (_, gv) in gaps.junctions.iter().flatten() {
             let also = gv
@@ -123,7 +128,7 @@ pub fn entangled_seam_keys(
                 .into_iter()
                 .map(|c| c.to_lower_res(r))
                 .find(|&c| c != coord && c != owner);
-            keys.push(EntangledSeam { owner, also });
+            keys.extend(std::iter::repeat_n(EntangledSeam { owner, also }, per_junction));
         }
     }
     Ok(keys)
@@ -137,7 +142,7 @@ mod tests {
     use hexx::{Hex, shapes};
 
     use super::*;
-    use crate::layout::{HGridLayout, HGridSettings};
+    use crate::layout::{Bevel, BevelFrom, HGridLayout, HGridSettings};
 
     const WORLD_RADIUS: u32 = 9;
     const CHUNK_RADII: [u32; 3] = [0, 1, 2];
@@ -168,8 +173,19 @@ mod tests {
     }
 
     fn build(coord: Hex, r: u32) -> Built {
-        let layout = HGridLayout::for_chunk(&HGridSettings::default(), coord, r, &[]).unwrap();
-        let keys = entangled_seam_keys(coord, r).unwrap();
+        build_with(&HGridSettings::default(), coord, r)
+    }
+
+    /// Settings without and with each kind of bevel.
+    fn bevel_settings() -> [HGridSettings; 3] {
+        let bevel = |from| Some(Bevel { angle_deg: 10.0, from });
+        [None, bevel(BevelFrom::Higher), bevel(BevelFrom::Lower)]
+            .map(|bevel| HGridSettings { bevel, ..HGridSettings::default() })
+    }
+
+    fn build_with(g: &HGridSettings, coord: Hex, r: u32) -> Built {
+        let layout = HGridLayout::for_chunk(g, coord, r, &[]).unwrap();
+        let keys = entangled_seam_keys(coord, r, g.bevel.is_some()).unwrap();
         let tris = layout.entangled_seam_tris();
         assert_eq!(keys.len(), tris.len(), "a key per seam tri, r {r}, {coord:?}");
         Built { own: layout.own_tris(), seams: keys.into_iter().zip(tris).collect() }
@@ -211,10 +227,10 @@ mod tests {
 
     #[test]
     fn seams_match_owner_own() {
-        for r in CHUNK_RADII {
+        for (g, r) in bevel_settings().iter().flat_map(|g| CHUNK_RADII.map(|r| (g, r))) {
             for (q, s) in SEAM_COORDS {
                 let coord = Hex::new(q, s);
-                let c = build(coord, r);
+                let c = build_with(g, coord, r);
                 let groups: HashSet<EntangledSeam> = c.seams.iter().map(|(k, _)| *k).collect();
                 assert!((1..=MAX_SEAM_GROUPS).contains(&groups.len()), "r {r}: {}", groups.len());
                 for (EntangledSeam { owner, also }, t) in &c.seams {
@@ -225,7 +241,7 @@ mod tests {
                         assert!(adjacent(&coord) && adjacent(owner), "r {r}: also {b:?}");
                     }
                     let own: HashSet<[u32; 9]> =
-                        build(*owner, r).own.iter().map(tri_bits).collect();
+                        build_with(g, *owner, r).own.iter().map(tri_bits).collect();
                     let missing = format!("r {r}: seam of {coord:?} not in {owner:?}");
                     assert!(own.contains(&tri_bits(t)), "{missing}");
                 }
@@ -338,7 +354,7 @@ mod tests {
                 let g = HGridSettings::default();
                 let layout = HGridLayout::for_chunk(&g, coord, r, &[]).unwrap();
                 let tris = layout.entangled_seam_tris();
-                let keys = entangled_seam_keys(coord, r).unwrap();
+                let keys = entangled_seam_keys(coord, r, false).unwrap();
                 assert_eq!(keys.len(), tris.len(), "r {r}, {coord:?}");
                 let counts = layout.entangled_seam_counts();
                 assert_eq!(counts.iter().map(|(q, j)| q + j).sum::<usize>(), tris.len());
@@ -363,11 +379,11 @@ mod tests {
 
     #[test]
     fn own_and_seam_tris_split_all_tris() {
-        for r in CHUNK_RADII {
-            let g = HGridSettings::default();
-            let layout = HGridLayout::for_chunk(&g, Hex::new(2, -1), r, &[]).unwrap();
+        for (g, r) in bevel_settings().iter().flat_map(|g| CHUNK_RADII.map(|r| (g, r))) {
+            let layout = HGridLayout::for_chunk(g, Hex::new(2, -1), r, &[]).unwrap();
             let own = layout.own_tris();
-            assert_eq!(own.len(), 14 * layout.own_cells().count(), "r {r}: 14 tris per own cell");
+            let per_cell = if g.bevel.is_some() { 26 } else { 14 };
+            assert_eq!(own.len(), per_cell * layout.own_cells().count(), "r {r}: {:?}", g.bevel);
             let seam = layout.entangled_seam_tris();
             let mut split: Vec<_> = own.iter().chain(&seam).map(tri_bits).collect();
             let mut all: Vec<_> = layout.all_tris().iter().map(tri_bits).collect();
@@ -388,7 +404,7 @@ mod tests {
         for (coord, ok) in far.map(|c| (c, false)).into_iter().chain([(Hex::new(-3, 2), true)]) {
             let layout = HGridLayout::for_chunk(&g, coord, 6, &[]).err();
             assert_eq!(layout.is_none(), ok, "{coord:?}");
-            assert_eq!(entangled_seam_keys(coord, 6).err(), layout, "{coord:?}");
+            assert_eq!(entangled_seam_keys(coord, 6, false).err(), layout, "{coord:?}");
         }
     }
 
@@ -415,8 +431,9 @@ mod tests {
     #[test]
     fn delta_matches_a_full_rebuild() {
         use crate::NoiseType::{Height, Size};
-        let (g, r) = (HGridSettings::default(), 3);
-        for coord in [Hex::ZERO, Hex::new(2, -1)] {
+        let r = 3;
+        let coords = [Hex::ZERO, Hex::new(2, -1)];
+        for (g, coord) in bevel_settings().iter().flat_map(|g| coords.map(|c| (g, c))) {
             let center = coord.to_higher_res(r);
             let corner = center + Hex::new(r as i32, 0);
             let edge = center + Hex::new(r as i32, -1);
@@ -426,9 +443,9 @@ mod tests {
             let stored: Override = (Height, center + Hex::new(-1, 1), 3.0);
             for hex in [center, edge, corner, ring, ring_mid] {
                 for edit in [(Height, hex, 19.5), (Size, hex, 0.5)] {
-                    let before = HGridLayout::for_chunk(&g, coord, r, &[stored]).unwrap();
-                    let after = HGridLayout::for_chunk(&g, coord, r, &[stored, edit]).unwrap();
-                    let d = delta(&g, coord, r, &[stored, edit], hex).unwrap();
+                    let before = HGridLayout::for_chunk(g, coord, r, &[stored]).unwrap();
+                    let after = HGridLayout::for_chunk(g, coord, r, &[stored, edit]).unwrap();
+                    let d = delta(g, coord, r, &[stored, edit], hex).unwrap();
                     assert!(d.own.len() + d.entangled_seams.len() <= 7, "{hex:?}: {d:?}");
                     let mut own = before.own_tris();
                     apply_runs(&mut own, &d.own);

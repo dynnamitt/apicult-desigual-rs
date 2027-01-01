@@ -11,6 +11,7 @@ export const PAGES = [
   { href: "hex-units.html",   label: "hex units"       },
   { href: "hex-crawler.html", label: "hex crawler"     },
   { href: "hex-globe.html",   label: "football globe"  },
+  { href: "hex-bevel.html",   label: "beveled gaps"    },
   { href: "svg-preview.html", label: "grid preview"    },
   { href: "guide.html",       label: "geometry guide"  },
 ];
