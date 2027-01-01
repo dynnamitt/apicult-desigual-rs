@@ -50,6 +50,37 @@ pub struct Relief {
     pub plain_height: f32,
 }
 
+/// Which cell of a gap the [`Bevel`] slopes down from. The two agree when both
+/// cells are equally high: a shallow groove between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BevelFrom {
+    /// The higher cell gets a soft lip at the bevel's angle, then a wall down
+    /// to the lower cell.
+    Higher,
+    /// The lower cell slopes down at the bevel's angle, and the higher cell
+    /// drops more steeply to the same edge: the angle is a minimum for every side.
+    Lower,
+}
+
+/// One extra edge along the middle of every gap quad, splitting it into two
+/// slopes, and a small centre tri in every junction joining those edges.
+///
+/// The edge's height depends only on the two cells it lies between, so quads,
+/// junctions and chunks still meet exactly:
+/// `from's height - tan(angle_deg) * half the gap's width`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bevel {
+    /// Slope of the bevel in degrees below horizontal, in `0.0..90.0`.
+    pub angle_deg: f32,
+    /// The cell that gets exactly that slope.
+    pub from: BevelFrom,
+}
+
+/// Tris per gap quad and per junction, without and with a [`Bevel`].
+pub(crate) fn gap_piece_tris(beveled: bool) -> (usize, usize) {
+    if beveled { (4, 4) } else { (2, 1) }
+}
+
 /// Noise and size settings, shared by every grid or chunk of a world.
 ///
 /// The grid's extent isn't a setting: it is [`HGridLayout::new`]'s `radius`,
@@ -75,6 +106,11 @@ pub struct HGridSettings {
     /// Upper bound for noise-sampled per-cell radius, as a fraction of `nominal_hex_radius`.
     /// Range `0.0..=1.0` (`> 1.0` causes neighbor overlap).
     pub max_radius_ratio: f32,
+    /// Bevel along every gap in the tri streams ([`HGridLayout::owned_tris_into`]
+    /// and everything built on it); `None` leaves gaps as single slopes. The
+    /// gap outlines (`gap_quads`, `gap_tris` and the like) and
+    /// `interpolate_height` ignore it.
+    pub bevel: Option<Bevel>,
 }
 
 impl Default for HGridSettings {
@@ -95,6 +131,7 @@ impl Default for HGridSettings {
             relief: None,
             min_radius_ratio: 0.05,
             max_radius_ratio: 0.90,
+            bevel: None,
         }
     }
 }
@@ -111,7 +148,7 @@ pub struct HexCell {
 }
 
 /// One cell's run of tris in a stream: [`HGridLayout::own_tris`] (an own
-/// cell's 14-tri `tri_sequence`) or [`HGridLayout::entangled_seam_tris`] (an
+/// cell's 14-tri `tri_sequence`, 26 with a [`Bevel`]) or [`HGridLayout::entangled_seam_tris`] (an
 /// entangled cell's quads then junctions).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TriSequence {
@@ -175,6 +212,7 @@ pub struct HGridLayout {
     /// `true` for a chunk layout: its outer ring is the entangled ring.
     chunk: bool,
     cells: HexagonalMap<HexCell>,
+    bevel: Option<Bevel>,
 }
 
 /// Selects which per-hex channel an [`Override`] targets.
@@ -284,6 +322,7 @@ impl HGridLayout {
             grid_radius: radius,
             chunk,
             cells,
+            bevel: g.bevel,
         }
     }
 
@@ -364,7 +403,8 @@ impl HGridLayout {
 
     /// Returns every gap quad as `[hex.v0, neighbor.n0, neighbor.n1, hex.v1]`
     /// in CCW order. Same `[0,2,4]` even-edge ownership as
-    /// [`quad_bridge_edges`].
+    /// [`quad_bridge_edges`]. These are the gaps' outlines: a
+    /// [`Bevel`]'s middle edge isn't in them.
     pub fn gap_quads(&self) -> Vec<[Vec3; 4]> {
         let mut quads = Vec::new();
         for hex in shapes::hexagon(self.center, self.grid_radius) {
@@ -453,6 +493,7 @@ impl HGridLayout {
 
     /// Returns the two triangles of every gap quad, split along the
     /// rust-canonical `[v0, v2]` diagonal: `[a, b, c]` then `[a, c, d]`.
+    /// Ignores [`HGridSettings::bevel`].
     pub fn gap_quad_tris(&self) -> Vec<[Vec3; 3]> {
         let mut tris = Vec::new();
         for [a, b, c, d] in self.gap_quads() {
@@ -467,7 +508,8 @@ impl HGridLayout {
     /// order. All tessellation decisions are owned here, so clients consume
     /// one flat list with no per-source branching. Gap quads are split along
     /// the canonical `[v0, v2]` diagonal (`[a,b,c]` then `[a,c,d]`), winding
-    /// identical to `gap_quad_tris`.
+    /// identical to `gap_quad_tris`. With a [`Bevel`] each half of a gap quad
+    /// is split that way.
     ///
     /// For a chunk layout that is the chunk's own tris plus the entangled
     /// ring's seam tris, interleaved in hexagon order.
@@ -503,6 +545,7 @@ impl HGridLayout {
     /// The tris the own cells own, cell by cell in [`own_cells`](Self::own_cells)
     /// order. In a chunk every own cell has all its neighbours, so each owns
     /// exactly 14: 6 face, 6 gap-quad and 2 junction tris (its `tri_sequence`).
+    /// With a [`Bevel`] it is 26: 6 face, 12 gap-quad and 8 junction tris.
     pub fn own_tris(&self) -> Vec<[Vec3; 3]> {
         self.owned_tris_of(self.own_cells())
     }
@@ -577,7 +620,9 @@ impl HGridLayout {
         let gaps = self.owned_gaps(hex, entangled);
         let face = if entangled { 0 } else { 6 };
         let quads = gaps.quads.iter().flatten().count();
-        (face, 2 * quads, gaps.junctions.iter().flatten().count())
+        let junctions = gaps.junctions.iter().flatten().count();
+        let (per_quad, per_junction) = gap_piece_tris(self.bevel.is_some());
+        (face, per_quad * quads, per_junction * junctions)
     }
 
     /// Appends the triangles `hex` owns to `out` — the per-cell body of
@@ -593,6 +638,11 @@ impl HGridLayout {
     /// (applied by the `owned_gaps` method; `chunk::entangled_seam_keys` keys
     /// the same pieces through the free `layout::owned_gaps`). What it emits
     /// are its chunk's entangled seam tris.
+    ///
+    /// With a [`Bevel`], a gap quad `[a, b, c, d]` (`a`, `d` on `hex`) with
+    /// middle edge `[m, n]` is `[a,m,n] [a,n,d] [m,b,c] [m,c,n]`, and a junction
+    /// `[a, b, c]` is its three corner tris `[a,ab,ca] [ab,b,bc] [ca,bc,c]`
+    /// then its centre tri `[ab,bc,ca]`.
     ///
     /// @param hex — the owning cell; a hex outside the layout appends nothing.
     /// @param out — triangles are appended here.
@@ -633,8 +683,13 @@ impl HGridLayout {
             let b = nb_corner(n0_idx);
             let c = nb_corner(n1_idx);
             let d = corners[v1_idx as usize];
-            out.push([a, b, c]);
-            out.push([a, c, d]);
+            if let Some(bevel) = self.bevel {
+                let m = self.bevel_point(bevel, (a, radius), (b, nb_cell.radius));
+                let n = self.bevel_point(bevel, (d, radius), (c, nb_cell.radius));
+                out.extend([[a, m, n], [a, n, d], [m, b, c], [m, c, n]]);
+            } else {
+                out.extend([[a, b, c], [a, c, d]]);
+            }
         }
         let after_quads = out.len();
 
@@ -647,7 +702,15 @@ impl HGridLayout {
                 (self.vertex(coords[1], i1), self.vertex(coords[2], i2))
             {
                 let v0 = corners[v_idx as usize];
-                out.push([v0, v1, v2]);
+                if let Some(bevel) = self.bevel {
+                    let (r1, r2) = (self.cells[coords[1]].radius, self.cells[coords[2]].radius);
+                    let ab = self.bevel_point(bevel, (v0, radius), (v1, r1));
+                    let bc = self.bevel_point(bevel, (v1, r1), (v2, r2));
+                    let ca = self.bevel_point(bevel, (v2, r2), (v0, radius));
+                    out.extend([[v0, ab, ca], [ab, v1, bc], [ca, bc, v2], [ab, bc, ca]]);
+                } else {
+                    out.push([v0, v1, v2]);
+                }
             }
         }
 
@@ -656,6 +719,21 @@ impl HGridLayout {
             after_quads - after_faces,
             out.len() - after_quads,
         )
+    }
+
+    /// Where the bevel's middle edge meets the bridge between two facing cell
+    /// corners, each given with its cell's radius. Bit-exact the same with the
+    /// two swapped, so every quad, junction and chunk sharing the bridge
+    /// computes the same point.
+    fn bevel_point(&self, bevel: Bevel, (a, a_radius): (Vec3, f32), (b, b_radius): (Vec3, f32)) -> Vec3 {
+        // A corner sits at its cell's height.
+        let from = match bevel.from {
+            BevelFrom::Higher => a.y.max(b.y),
+            BevelFrom::Lower => a.y.min(b.y),
+        };
+        let half_gap = math::half_gap_width(self.nominal_hex_radius(), a_radius, b_radius);
+        let mid = (a + b) / 2.0;
+        Vec3::new(mid.x, from - bevel.angle_deg.to_radians().tan() * half_gap, mid.z)
     }
 
     /// [`owned_gaps`] of `hex` in this layout: a quad needs its neighbour in the
@@ -669,6 +747,7 @@ impl HGridLayout {
     /// Returns the three world-space corners of every 3-hex junction gap tri.
     /// Ownership: each tri is emitted by the hex whose corner 0 or 1 it sits on;
     /// every lattice vertex is corner 0 or 1 of exactly one of its three hexes.
+    /// Ignores [`HGridSettings::bevel`].
     pub fn gap_tris(&self) -> Vec<[Vec3; 3]> {
         let mut tris = Vec::new();
         for hex in shapes::hexagon(self.center, self.grid_radius) {
@@ -938,7 +1017,13 @@ mod tests {
         let g = default_settings();
         let grid = HGridLayout::new(&g, 2);
         let chunk = HGridLayout::for_chunk(&g, Hex::new(1, -1), 2, &[]).unwrap();
-        for layout in [&grid, &chunk] {
+        let b = beveled(BevelFrom::Lower);
+        let beveled_grid = HGridLayout::new(&b, 2);
+        let beveled_chunk = HGridLayout::for_chunk(&b, Hex::new(1, -1), 2, &[]).unwrap();
+        for hex in beveled_chunk.own_cells() {
+            assert_eq!(beveled_chunk.owned_counts(hex), (6, 12, 8), "{hex:?}");
+        }
+        for layout in [&grid, &chunk, &beveled_grid, &beveled_chunk] {
             // Own, entangled and border cells, and a ring of cells outside.
             for hex in shapes::hexagon(layout.center(), layout.grid_radius() + 1) {
                 let mut out = Vec::new();
@@ -1220,11 +1305,9 @@ mod tests {
             let single = layout.all_tris();
 
             let key = |t: &[Vec3; 3]| {
-                let mut bits: [[u32; 3]; 3] = std::array::from_fn(|i| {
-                    [t[i].x.to_bits(), t[i].y.to_bits(), t[i].z.to_bits()]
-                });
-                bits.sort();
-                bits
+                let mut corners = t.map(bits);
+                corners.sort();
+                corners
             };
             let mut a: Vec<_> = combined.iter().map(key).collect();
             let mut b: Vec<_> = single.iter().map(key).collect();
@@ -1234,6 +1317,122 @@ mod tests {
                 a, b,
                 "radius {r}: all_tris() multiset diverges from components"
             );
+        }
+    }
+
+    const BEVEL_ANGLE: f32 = 10.0;
+
+    fn beveled(from: BevelFrom) -> HGridSettings {
+        HGridSettings { bevel: Some(Bevel { angle_deg: BEVEL_ANGLE, from }), ..default_settings() }
+    }
+
+    fn bits(v: Vec3) -> [u32; 3] {
+        v.to_array().map(f32::to_bits)
+    }
+
+    /// Undirected edges of `tris` used by one tri only. Panics if two tris walk
+    /// an edge the same way, which a consistently wound surface never does.
+    fn border_edges(tris: &[[Vec3; 3]]) -> std::collections::HashSet<[[u32; 3]; 2]> {
+        let mut directed = std::collections::HashSet::new();
+        for t in tris {
+            for i in 0..3 {
+                assert!(directed.insert([bits(t[i]), bits(t[(i + 1) % 3])]), "edge drawn twice");
+            }
+        }
+        directed.iter().filter(|[a, b]| !directed.contains(&[*b, *a])).copied().collect()
+    }
+
+    #[test]
+    fn bevel_leaves_no_cracks() {
+        // A crack or T-junction would add border edges. All the bevel may do is cut the
+        // border's bridge edges in two; the rims stay as they are.
+        let plain_layout = HGridLayout::new(&default_settings(), 3);
+        let plain = border_edges(&plain_layout.all_tris());
+        let bridges = plain_layout.quad_bridge_edges();
+        let cut = bridges
+            .iter()
+            .map(|&(a, b)| (bits(a), bits(b)))
+            .filter(|&(a, b)| plain.contains(&[a, b]) || plain.contains(&[b, a]))
+            .count();
+        assert!(cut > 0);
+        for from in [BevelFrom::Higher, BevelFrom::Lower] {
+            let border = border_edges(&HGridLayout::new(&beveled(from), 3).all_tris());
+            assert_eq!(border.len(), plain.len() + cut, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn bevel_keeps_the_winding() {
+        let up = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).y.signum();
+        let want = up(&HGridLayout::new(&default_settings(), 0).all_tris()[0]);
+        for from in [BevelFrom::Higher, BevelFrom::Lower] {
+            let tris = HGridLayout::new(&beveled(from), 3).all_tris();
+            assert!(tris.iter().all(|t| up(t) == want), "{from:?}");
+        }
+    }
+
+    /// Two-cell heights to check: the origin's, then its even-edge neighbour's.
+    const STEPS: [(f32, f32); 3] = [(9.0, 4.0), (4.0, 9.0), (6.0, 6.0)];
+
+    #[test]
+    fn bevel_slopes_at_its_angle_from_the_chosen_cell() {
+        let nb = Hex::ZERO.neighbor(EdgeDirection::ALL_DIRECTIONS[0]);
+        let want = BEVEL_ANGLE.to_radians().tan();
+        for from in [BevelFrom::Higher, BevelFrom::Lower] {
+            for (h, nb_h) in STEPS {
+                let mut layout = HGridLayout::new(&beveled(from), 1);
+                let edits = [(NoiseType::Height, Hex::ZERO, h), (NoiseType::Height, nb, nb_h)];
+                layout.apply(&edits).unwrap();
+                let mut tris = Vec::new();
+                layout.owned_tris_into(Hex::ZERO, &mut tris);
+                // After the 6 face tris, the first quad: [a,m,n] [a,n,d] [m,b,c] [m,c,n].
+                let ([a, m, n], [_, _, d], [_, b, c]) = (tris[6], tris[7], tris[8]);
+                assert_eq!((a.y, d.y, b.y, c.y), (h, h, nb_h, nb_h));
+                assert_eq!(m.y, n.y, "the middle edge is level");
+                let flat = |v: Vec3| Vec2::new(v.x, v.z);
+                let run = (flat(m) - flat(a)).perp_dot((flat(d) - flat(a)).normalize()).abs();
+                let slope = |top: f32| (top - m.y) / run;
+                let (high, low) = (slope(h.max(nb_h)), slope(h.min(nb_h)));
+                let (exact, other) = match from {
+                    BevelFrom::Higher => (high, low),
+                    BevelFrom::Lower => (low, high),
+                };
+                assert!((exact - want).abs() < 1e-3, "{from:?} {h}/{nb_h}: {exact}, want {want}");
+                if h == nb_h {
+                    assert_eq!(other, exact, "{from:?}: a symmetric groove");
+                } else if from == BevelFrom::Lower {
+                    assert!(other > exact, "the higher side is steeper: {other}");
+                } else {
+                    assert!(other < 0.0, "the lower side is a wall up: {other}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bevel_tri_order_is_as_documented() {
+        // web/hex-bevel.js tells the lines apart by this order (`owned_tris_into`'s docs).
+        let plain = HGridLayout::new(&default_settings(), 1);
+        let bevel = HGridLayout::new(&beveled(BevelFrom::Lower), 1);
+        let (mut outlines, mut tris) = (Vec::new(), Vec::new());
+        plain.owned_tris_into(Hex::ZERO, &mut outlines);
+        bevel.owned_tris_into(Hex::ZERO, &mut tris);
+        let (faces, gaps) = tris.split_at(6);
+        assert_eq!(faces, &outlines[..6]);
+        // Middle points: in plan halfway along a bridge; the height is tested above.
+        let halfway = |p: Vec3, a: Vec3, b: Vec3| Vec2::new(p.x, p.z) == Vec2::new(a.x + b.x, a.z + b.z) / 2.0;
+
+        let (quads, junctions) = gaps.split_at(12);
+        for (q, outline) in quads.chunks(4).zip(outlines[6..12].chunks(2)) {
+            let ([a, b, c], [_, _, d]) = (outline[0], outline[1]);
+            let [_, m, n] = q[0];
+            assert!(halfway(m, a, b) && halfway(n, d, c));
+            assert_eq!(q, [[a, m, n], [a, n, d], [m, b, c], [m, c, n]]);
+        }
+        for (j, &[a, b, c]) in junctions.chunks(4).zip(&outlines[12..]) {
+            let [ab, bc, ca] = j[3];
+            assert!(halfway(ab, a, b) && halfway(bc, b, c) && halfway(ca, c, a));
+            assert_eq!(j, [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
         }
     }
 

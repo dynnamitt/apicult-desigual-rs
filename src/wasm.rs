@@ -20,15 +20,17 @@
 //! derive it from the quad-local index without any extra metadata.
 //!
 //! Chunks cross as stateless functions, one per layout function (the
-//! streams the `chunk` module docs describe): each call builds chunk `(q, r)` from the
-//! seeds and returns one flat buffer. The treadmill groups seams itself.
+//! streams the `chunk` module docs describe): each call builds chunk `(q, r)` from a
+//! world's `WasmSettings` and returns one flat buffer. The treadmill groups seams itself.
 
 use glam::Vec3;
 use hexx::Hex;
 use wasm_bindgen::prelude::*;
 
 use crate::chunk::entangled_seam_keys;
-use crate::layout::{ChunkError, HGridLayout, HGridSettings, chunk_center_hex};
+use crate::layout::{
+    Bevel, BevelFrom, ChunkError, HGridLayout, HGridSettings, chunk_center_hex,
+};
 
 /// Project defaults with the two noise seeds the pages choose.
 fn seeded(height_seed: u32, radius_seed: u32) -> HGridSettings {
@@ -36,6 +38,42 @@ fn seeded(height_seed: u32, radius_seed: u32) -> HGridSettings {
     g.height_noise.seed = height_seed;
     g.radius_noise.seed = radius_seed;
     g
+}
+
+/// The settings every chunk of a world shares (`HGridSettings`): project
+/// defaults plus the two noise seeds, then whatever the setters change.
+#[wasm_bindgen]
+pub struct WasmSettings {
+    inner: HGridSettings,
+}
+
+#[wasm_bindgen]
+impl WasmSettings {
+    /// Project defaults with the two noise seeds.
+    #[wasm_bindgen(constructor)]
+    pub fn new(height_seed: u32, radius_seed: u32) -> Self {
+        Self { inner: seeded(height_seed, radius_seed) }
+    }
+
+    /// Cell radii range over `min..=max` of the full-size cell (`0.0..=1.0`).
+    pub fn set_radius_ratios(&mut self, min: f32, max: f32) {
+        self.inner.min_radius_ratio = min;
+        self.inner.max_radius_ratio = max;
+    }
+
+    /// Heights range over `0..=max_height` world units, varying over about
+    /// `scale` world units.
+    pub fn set_heights(&mut self, max_height: f32, scale: f64) {
+        self.inner.max_height = max_height;
+        self.inner.height_noise.scale = scale;
+    }
+
+    /// Bevel every gap at `angle_deg` (`0.0..90.0`), measured from the higher
+    /// cell of each gap, or from the lower one.
+    pub fn set_bevel(&mut self, angle_deg: f32, from_higher: bool) {
+        let from = if from_higher { BevelFrom::Higher } else { BevelFrom::Lower };
+        self.inner.bevel = Some(Bevel { angle_deg, from });
+    }
 }
 
 /// Opaque handle wrapping `HGridLayout`. Build once, query repeatedly.
@@ -101,31 +139,28 @@ fn js_error(e: ChunkError) -> JsError {
     JsError::new(&e.to_string())
 }
 
-/// Chunk `(q, r)` of the world with these seeds, with no edits.
+/// Chunk `(q, r)` of the world with these settings, with no edits.
 fn chunk_layout(
+    settings: &WasmSettings,
     chunk_radius: u32,
-    height_seed: u32,
-    radius_seed: u32,
     q: i32,
     r: i32,
 ) -> Result<HGridLayout, JsError> {
-    let g = seeded(height_seed, radius_seed);
-    HGridLayout::for_chunk(&g, Hex::new(q, r), chunk_radius, &[]).map_err(js_error)
+    HGridLayout::for_chunk(&settings.inner, Hex::new(q, r), chunk_radius, &[]).map_err(js_error)
 }
 
 /// `HGridLayout::own_tris` of chunk `(q, r)`: flat `n_tris * 9` world-space
-/// floats, 14 tris per own cell. Always drawn.
+/// floats, 14 tris per own cell, 26 with a bevel. Always drawn.
 ///
 /// @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
 #[wasm_bindgen]
 pub fn chunk_own_tris(
+    settings: &WasmSettings,
     chunk_radius: u32,
-    height_seed: u32,
-    radius_seed: u32,
     q: i32,
     r: i32,
 ) -> Result<Vec<f32>, JsError> {
-    let layout = chunk_layout(chunk_radius, height_seed, radius_seed, q, r)?;
+    let layout = chunk_layout(settings, chunk_radius, q, r)?;
     Ok(flatten_tris(&layout.own_tris()))
 }
 
@@ -135,13 +170,12 @@ pub fn chunk_own_tris(
 /// @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
 #[wasm_bindgen]
 pub fn chunk_own_cell_states(
+    settings: &WasmSettings,
     chunk_radius: u32,
-    height_seed: u32,
-    radius_seed: u32,
     q: i32,
     r: i32,
 ) -> Result<Vec<f32>, JsError> {
-    let layout = chunk_layout(chunk_radius, height_seed, radius_seed, q, r)?;
+    let layout = chunk_layout(settings, chunk_radius, q, r)?;
     let cells = layout.own_cell_states();
     Ok(cells.iter().flat_map(|c| [c.hex.x as f32, c.hex.y as f32, c.height, c.radius]).collect())
 }
@@ -153,25 +187,46 @@ pub fn chunk_own_cell_states(
 /// @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
 #[wasm_bindgen]
 pub fn chunk_entangled_seam_tris(
+    settings: &WasmSettings,
     chunk_radius: u32,
-    height_seed: u32,
-    radius_seed: u32,
     q: i32,
     r: i32,
 ) -> Result<Vec<f32>, JsError> {
-    let layout = chunk_layout(chunk_radius, height_seed, radius_seed, q, r)?;
+    let layout = chunk_layout(settings, chunk_radius, q, r)?;
     Ok(flatten_tris(&layout.entangled_seam_tris()))
+}
+
+/// `HGridLayout::entangled_seam_counts` of chunk `(q, r)`: flat
+/// `[quad_tris, junction_tris, …]`, 2 ints per entangled cell.
+///
+/// @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
+#[wasm_bindgen]
+pub fn chunk_entangled_seam_counts(
+    settings: &WasmSettings,
+    chunk_radius: u32,
+    q: i32,
+    r: i32,
+) -> Result<Vec<u32>, JsError> {
+    let counts = chunk_layout(settings, chunk_radius, q, r)?.entangled_seam_counts();
+    Ok(counts.iter().flat_map(|&(q, j)| [q as u32, j as u32]).collect())
 }
 
 /// `entangled_seam_keys` of chunk `(q, r)`, flat `[owner_q, owner_r, also_q,
 /// also_r, …]`, 4 ints per seam tri. A key with no `also` repeats its owner
 /// there, which makes rule 1 (`EntangledSeam::drawn`) reduce to "owner not
-/// loaded" with no special case. Needs no seeds: keys depend only on the shape.
+/// loaded" with no special case. Of the settings only the bevel matters: it
+/// cuts each gap piece into more tris.
 ///
 /// @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
 #[wasm_bindgen]
-pub fn chunk_entangled_seam_keys(chunk_radius: u32, q: i32, r: i32) -> Result<Vec<i32>, JsError> {
-    let keys = entangled_seam_keys(Hex::new(q, r), chunk_radius).map_err(js_error)?;
+pub fn chunk_entangled_seam_keys(
+    settings: &WasmSettings,
+    chunk_radius: u32,
+    q: i32,
+    r: i32,
+) -> Result<Vec<i32>, JsError> {
+    let beveled = settings.inner.bevel.is_some();
+    let keys = entangled_seam_keys(Hex::new(q, r), chunk_radius, beveled).map_err(js_error)?;
     Ok(keys
         .iter()
         .flat_map(|k| {
@@ -236,24 +291,46 @@ mod tests {
     const HEIGHT_SEED: u32 = 43;
     const RADIUS_SEED: u32 = 137;
 
+    fn settings() -> WasmSettings {
+        WasmSettings::new(HEIGHT_SEED, RADIUS_SEED)
+    }
+
     #[test]
     fn chunk_functions_flatten_the_layout() {
-        for (q, r) in [(0, 0), (-3, 2)] {
-            let g = seeded(HEIGHT_SEED, RADIUS_SEED);
-            let layout = HGridLayout::for_chunk(&g, Hex::new(q, r), CHUNK_RADIUS, &[]).unwrap();
-            let own = chunk_own_tris(CHUNK_RADIUS, HEIGHT_SEED, RADIUS_SEED, q, r).unwrap();
-            assert_eq!(own, flatten_tris(&layout.own_tris()));
-            let seam = chunk_entangled_seam_tris(CHUNK_RADIUS, HEIGHT_SEED, RADIUS_SEED, q, r);
-            let seam = seam.unwrap();
-            assert_eq!(seam, flatten_tris(&layout.entangled_seam_tris()));
-            let keys = chunk_entangled_seam_keys(CHUNK_RADIUS, q, r).unwrap();
-            assert_eq!(keys.len() / 4, seam.len() / 9);
-            assert!(keys.chunks(4).any(|k| k[..2] != k[2..]), "({q}, {r}): no corner keys");
-            let cells = chunk_own_cell_states(CHUNK_RADIUS, HEIGHT_SEED, RADIUS_SEED, q, r);
-            assert_eq!(cells.unwrap().len(), 4 * layout.own_cells().count());
-            let c = layout.hex_to_world_pos(layout.center());
-            assert_eq!(chunk_center(CHUNK_RADIUS, q, r).unwrap(), vec![c.x, c.y]);
+        let mut beveled = settings();
+        beveled.set_bevel(10.0, false);
+        for (s, per_cell) in [(settings(), 14), (beveled, 26)] {
+            for (q, r) in [(0, 0), (-3, 2)] {
+                let coord = Hex::new(q, r);
+                let layout = HGridLayout::for_chunk(&s.inner, coord, CHUNK_RADIUS, &[]).unwrap();
+                let own = chunk_own_tris(&s, CHUNK_RADIUS, q, r).unwrap();
+                assert_eq!(own, flatten_tris(&layout.own_tris()));
+                assert_eq!(own.len(), layout.own_cells().count() * per_cell * 9);
+                let seam = chunk_entangled_seam_tris(&s, CHUNK_RADIUS, q, r).unwrap();
+                assert_eq!(seam, flatten_tris(&layout.entangled_seam_tris()));
+                let counts = chunk_entangled_seam_counts(&s, CHUNK_RADIUS, q, r).unwrap();
+                assert_eq!(counts.len(), 2 * layout.entangled_ring().count());
+                assert_eq!(counts.iter().sum::<u32>() as usize, seam.len() / 9);
+                let keys = chunk_entangled_seam_keys(&s, CHUNK_RADIUS, q, r).unwrap();
+                assert_eq!(keys.len() / 4, seam.len() / 9);
+                assert!(keys.chunks(4).any(|k| k[..2] != k[2..]), "({q}, {r}): no corner keys");
+                let cells = chunk_own_cell_states(&s, CHUNK_RADIUS, q, r);
+                assert_eq!(cells.unwrap().len(), 4 * layout.own_cells().count());
+                let c = layout.hex_to_world_pos(layout.center());
+                assert_eq!(chunk_center(CHUNK_RADIUS, q, r).unwrap(), vec![c.x, c.y]);
+            }
         }
         assert_eq!(chunk_center(CHUNK_RADIUS, 0, 0).unwrap(), vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn setters_reach_the_cells() {
+        let mut s = settings();
+        s.set_radius_ratios(0.7, 0.7);
+        s.set_heights(5.0, 20.0);
+        for c in chunk_own_cell_states(&s, CHUNK_RADIUS, 0, 0).unwrap().chunks(4) {
+            assert!((c[3] - 0.7 * s.inner.nominal_hex_radius).abs() < 1e-5, "{c:?}");
+            assert!((0.0..=5.0).contains(&c[2]), "{c:?}");
+        }
     }
 }

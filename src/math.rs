@@ -101,6 +101,14 @@ pub fn idw_interpolate_height(pos: Vec2, vertices: &[Vec3]) -> Option<f32> {
     }
 }
 
+/// Distance from either cell's side to the middle of the gap between two
+/// neighbour cells of radius `a` and `b`, `0.0` if they overlap.
+pub(crate) fn half_gap_width(nominal_hex_radius: f32, a: f32, b: f32) -> f32 {
+    // Centres are √3·nominal apart, and a cell's side is (√3/2)·radius from its centre.
+    let apothem_ratio = 3f32.sqrt() / 2.0;
+    (apothem_ratio * (nominal_hex_radius - (a + b) / 2.0)).max(0.0)
+}
+
 /// Placement for a cuboid along an edge: (midpoint, length, rotation).
 pub fn edge_cuboid_transform(from: Vec3, to: Vec3) -> (Vec3, f32, Quat) {
     let diff = to - from;
@@ -139,6 +147,13 @@ pub fn quad_corner_indices(edge_index: u8) -> (u8, u8, u8, u8) {
 mod tests {
     use super::*;
     use hexx::shapes;
+
+    #[test]
+    fn half_gap_width_limits() {
+        assert_eq!(half_gap_width(4.0, 4.0, 4.0), 0.0, "full-size cells touch");
+        assert_eq!(half_gap_width(4.0, 0.0, 0.0), 4.0 * 3f32.sqrt() / 2.0, "point cells");
+        assert_eq!(half_gap_width(4.0, 5.0, 4.0), 0.0, "overlapping cells");
+    }
 
     // ── gap_filler ────────────────────────────────────────────────────
 

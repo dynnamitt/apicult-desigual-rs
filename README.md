@@ -26,6 +26,7 @@ The [geometry guide](https://dynnamitt.github.io/apicult-desigual-rs/guide.html)
 ## What it does
 
 - **`HGridLayout`** -- builds a bounded hex grid of `radius` rings (`HGridLayout::new(&settings, radius)`), or one chunk of an unbounded world with its stored edits (`HGridLayout::for_chunk(&settings, coord, chunk_radius, &overrides)`, a `Result`), sampling Fbm noise for per-hex heights and radii. Provides vertex computation, coordinate conversion, IDW height interpolation, and triangulated geometry: `gap_quads`, `gap_tris`, `hex_face_tris`, `gap_quad_tris`, and the unified `all_tris()` stream (gap quads split along the canonical `[v0, v2]` diagonal). A chunk layout's outer ring is *entangled* (`is_entangled`): neighbour cells held only so the gaps along the chunk's edge have both sides.
+- **Beveled gaps** -- `HGridSettings::bevel: Option<Bevel { angle_deg, from }>` adds one edge along the middle of every gap quad and a small centre triangle in every junction. `from` picks which cell of a gap slopes at the angle: `BevelFrom::Higher` (a soft lip, then a wall down) or `BevelFrom::Lower` (the lower cell slopes, the higher one drops to meet it). `None`, the default, changes nothing.
 - **Gap analysis** -- `gap_filler` counts quad/tri gaps using even-edge ownership rules. `quad_corner_indices` maps edge indices to the four corners forming each quad.
 - **Serialization** -- `SerializeGeo` trait with three implementors: `SvgPlain`, `SvgRich`, `JsonV1` (`{hexes, edges, quads, tris}`). The web 3D demo bypasses JSON entirely and pulls geometry through the wasm module instead.
 - **Wasm bindings** -- `WasmLayout` exposes flat `Float32Array` buffers for the welded fill mesh (`tris`), gap-quad perimeter segments (`wire_edges`), and per-hex face fans grouped 54 floats at a time (`face_tris`). The `chunk_*` functions hand out one chunk's own tris, entangled seam tris and seam keys for the treadmill.
@@ -68,7 +69,7 @@ rustup target add wasm32-unknown-unknown      # one-time setup
 wasm-pack build --target web --features wasm  # writes web/pkg/{apicult_desigual.js, _bg.wasm, .d.ts}
 ```
 
-The bundle contains three interactive pages over the same geometry, plus the static `guide.html`: `index.html`, a three.js treadmill of seven streaming chunks around a moving camera; `hex-units.html`, a Babylon.js demo where units pathfind across the grid (`web/hex-units.md`); `hex-crawler.html`, a Phaser board where a character with no sprite *is* the fill, creeping hex to hex and lighting the gap quads as it crosses (`web/hex-crawler.md`).
+The bundle contains several interactive pages over the same geometry, plus the static `guide.html`: `index.html`, a three.js treadmill of seven streaming chunks around a moving camera; `hex-units.html`, a Babylon.js demo where units pathfind across the grid (`web/hex-units.md`); `hex-crawler.html`, a Phaser board where a character with no sprite *is* the fill, creeping hex to hex and lighting the gap quads as it crosses (`web/hex-crawler.md`); `hex-bevel.html`, three.js wireframes of one 7-cell chunk with both kinds of beveled gap side by side.
 
 To build the whole preview page (SVGs + v1 JSON + wasm pkg + HTML) locally, use the root Makefile target:
 

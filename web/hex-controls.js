@@ -76,11 +76,32 @@ export const GLOBE_SCHEMA = {
   live: new Set(["round", "relief"]),
 };
 
+/** Sidebar of `hex-bevel.html` (the three.js bevel wireframes). */
+export const BEVEL_SCHEMA = {
+  inputs: [
+    { id: "ctl-bevel",      field: "bevel",     parse: String      },
+    { id: "ctl-angle",      field: "angle",     parse: parseNumber },
+    { id: "ctl-size",       field: "size",      parse: parseNumber },
+    { id: "ctl-size-noise", field: "sizeNoise", parse: parseNumber },
+    { id: "ctl-height",     field: "height",    parse: parseNumber },
+    { id: "ctl-seed",       field: "seed",      parse: parseSeed   },
+  ],
+  toggles: ["diagonals", "fill", "xray"],
+  // One 7-cell chunk is cheap enough to rebuild on every edit; only a new seed waits for apply.
+  rebuild: new Set(["seed"]),
+  live: new Set(["bevel", "angle", "size", "sizeNoise", "height"]),
+};
+
 // An input's `min`/`max` don't stop typing; past `max` a speed of 100000 froze the treadmill.
 // Live fields only: rebuild fields start from Makefile values (`make RADIUS=12`) that may exceed `max`.
 const clampToInput = (v, el) => (typeof v === "number" && Number.isFinite(v)
   ? Math.min(Number(el?.max || Infinity), Math.max(Number(el?.min || -Infinity), v))
   : v);
+
+/** A number, or 0 for an empty or half-typed box: these fields feed geometry, where NaN would break the whole chunk. */
+function parseNumber(raw) {
+  return Number.parseFloat(raw) || 0;
+}
 
 function parseSeed(raw) {
   const trimmed = String(raw ?? "").trim();
