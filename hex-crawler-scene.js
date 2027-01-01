@@ -30,7 +30,7 @@
  * Phaser arrives as a UMD global (`window.Phaser`), same as Babylon on the units
  * page: this pipeline has no bundler.
  */
-import { randomU32, seedSequence } from "./seed.js";
+import { worldSeeds } from "./seed.js";
 import { buildCellGraph } from "./hex-units-grid.js";
 import { FLOATS_PER_VERTEX, buildBoard } from "./hex-crawler-board.js";
 import { STAGE, advanceWalk, createWalk } from "./hex-crawler-walk.js";
@@ -250,9 +250,7 @@ export function mount(canvas, statsEl, { initialSettings, WasmLayout }) {
 
   /** Rebuilds the board, its GPU buffers and the walk from a fresh layout. */
   const rebuild = (settings) => {
-    const [heightSeed, radiusSeed] = settings.seed === null
-      ? [randomU32(), randomU32()]
-      : seedSequence(settings.seed, 2);
+    const [heightSeed, radiusSeed] = worldSeeds(settings.seed);
 
     const layout = new WasmLayout(settings.radius, heightSeed, radiusSeed);
     const buffers = {

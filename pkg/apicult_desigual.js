@@ -92,6 +92,61 @@ export class WasmLayout {
 if (Symbol.dispose) WasmLayout.prototype[Symbol.dispose] = WasmLayout.prototype.free;
 
 /**
+ * The settings every chunk of a world shares (`HGridSettings`): project
+ * defaults plus the two noise seeds, then whatever the setters change.
+ */
+export class WasmSettings {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WasmSettingsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_wasmsettings_free(ptr, 0);
+    }
+    /**
+     * Project defaults with the two noise seeds.
+     * @param {number} height_seed
+     * @param {number} radius_seed
+     */
+    constructor(height_seed, radius_seed) {
+        const ret = wasm.wasmsettings_new(height_seed, radius_seed);
+        this.__wbg_ptr = ret;
+        WasmSettingsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Bevel every gap at `angle_deg` (`0.0..90.0`), measured from the higher
+     * cell of each gap, or from the lower one.
+     * @param {number} angle_deg
+     * @param {boolean} from_higher
+     */
+    set_bevel(angle_deg, from_higher) {
+        wasm.wasmsettings_set_bevel(this.__wbg_ptr, angle_deg, from_higher);
+    }
+    /**
+     * Heights range over `0..=max_height` world units, varying over about
+     * `scale` world units.
+     * @param {number} max_height
+     * @param {number} scale
+     */
+    set_heights(max_height, scale) {
+        wasm.wasmsettings_set_heights(this.__wbg_ptr, max_height, scale);
+    }
+    /**
+     * Cell radii range over `min..=max` of the full-size cell (`0.0..=1.0`).
+     * @param {number} min
+     * @param {number} max
+     */
+    set_radius_ratios(min, max) {
+        wasm.wasmsettings_set_radius_ratios(this.__wbg_ptr, min, max);
+    }
+}
+if (Symbol.dispose) WasmSettings.prototype[Symbol.dispose] = WasmSettings.prototype.free;
+
+/**
  * World `[x, z]` of chunk `(q, r)`'s centre cell. Needs no seeds.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
@@ -111,19 +166,44 @@ export function chunk_center(chunk_radius, q, r) {
 }
 
 /**
+ * `HGridLayout::entangled_seam_counts` of chunk `(q, r)`: flat
+ * `[quad_tris, junction_tris, …]`, 2 ints per entangled cell.
+ *
+ * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
+ * @param {WasmSettings} settings
+ * @param {number} chunk_radius
+ * @param {number} q
+ * @param {number} r
+ * @returns {Uint32Array}
+ */
+export function chunk_entangled_seam_counts(settings, chunk_radius, q, r) {
+    _assertClass(settings, WasmSettings);
+    const ret = wasm.chunk_entangled_seam_counts(settings.__wbg_ptr, chunk_radius, q, r);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v1;
+}
+
+/**
  * `entangled_seam_keys` of chunk `(q, r)`, flat `[owner_q, owner_r, also_q,
  * also_r, …]`, 4 ints per seam tri. A key with no `also` repeats its owner
  * there, which makes rule 1 (`EntangledSeam::drawn`) reduce to "owner not
- * loaded" with no special case. Needs no seeds: keys depend only on the shape.
+ * loaded" with no special case. Of the settings only the bevel matters: it
+ * cuts each gap piece into more tris.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
+ * @param {WasmSettings} settings
  * @param {number} chunk_radius
  * @param {number} q
  * @param {number} r
  * @returns {Int32Array}
  */
-export function chunk_entangled_seam_keys(chunk_radius, q, r) {
-    const ret = wasm.chunk_entangled_seam_keys(chunk_radius, q, r);
+export function chunk_entangled_seam_keys(settings, chunk_radius, q, r) {
+    _assertClass(settings, WasmSettings);
+    const ret = wasm.chunk_entangled_seam_keys(settings.__wbg_ptr, chunk_radius, q, r);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -138,15 +218,15 @@ export function chunk_entangled_seam_keys(chunk_radius, q, r) {
  * only while `EntangledSeam::drawn` holds for its key.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
+ * @param {WasmSettings} settings
  * @param {number} chunk_radius
- * @param {number} height_seed
- * @param {number} radius_seed
  * @param {number} q
  * @param {number} r
  * @returns {Float32Array}
  */
-export function chunk_entangled_seam_tris(chunk_radius, height_seed, radius_seed, q, r) {
-    const ret = wasm.chunk_entangled_seam_tris(chunk_radius, height_seed, radius_seed, q, r);
+export function chunk_entangled_seam_tris(settings, chunk_radius, q, r) {
+    _assertClass(settings, WasmSettings);
+    const ret = wasm.chunk_entangled_seam_tris(settings.__wbg_ptr, chunk_radius, q, r);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -160,15 +240,15 @@ export function chunk_entangled_seam_tris(chunk_radius, height_seed, radius_seed
  * `[q, r, height, radius, …]`, 4 floats per own cell in `shapes::hexagon` order.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
+ * @param {WasmSettings} settings
  * @param {number} chunk_radius
- * @param {number} height_seed
- * @param {number} radius_seed
  * @param {number} q
  * @param {number} r
  * @returns {Float32Array}
  */
-export function chunk_own_cell_states(chunk_radius, height_seed, radius_seed, q, r) {
-    const ret = wasm.chunk_own_cell_states(chunk_radius, height_seed, radius_seed, q, r);
+export function chunk_own_cell_states(settings, chunk_radius, q, r) {
+    _assertClass(settings, WasmSettings);
+    const ret = wasm.chunk_own_cell_states(settings.__wbg_ptr, chunk_radius, q, r);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -179,18 +259,18 @@ export function chunk_own_cell_states(chunk_radius, height_seed, radius_seed, q,
 
 /**
  * `HGridLayout::own_tris` of chunk `(q, r)`: flat `n_tris * 9` world-space
- * floats, 14 tris per own cell. Always drawn.
+ * floats, 14 tris per own cell, 26 with a bevel. Always drawn.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
+ * @param {WasmSettings} settings
  * @param {number} chunk_radius
- * @param {number} height_seed
- * @param {number} radius_seed
  * @param {number} q
  * @param {number} r
  * @returns {Float32Array}
  */
-export function chunk_own_tris(chunk_radius, height_seed, radius_seed, q, r) {
-    const ret = wasm.chunk_own_tris(chunk_radius, height_seed, radius_seed, q, r);
+export function chunk_own_tris(settings, chunk_radius, q, r) {
+    _assertClass(settings, WasmSettings);
+    const ret = wasm.chunk_own_tris(settings.__wbg_ptr, chunk_radius, q, r);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -201,11 +281,11 @@ export function chunk_own_tris(chunk_radius, height_seed, radius_seed, q, r) {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
-        __wbg_Error_208446807d0d1e30: function(arg0, arg1) {
+        __wbg_Error_02b8ce375795f720: function(arg0, arg1) {
             const ret = Error(getStringFromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
+        __wbg___wbindgen_throw_5fdf39e2e70b75b3: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
         __wbindgen_init_externref_table: function() {
@@ -226,6 +306,15 @@ function __wbg_get_imports() {
 const WasmLayoutFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmlayout_free(ptr, 1));
+const WasmSettingsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_wasmsettings_free(ptr, 1));
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
+}
 
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
@@ -235,6 +324,11 @@ function getArrayF32FromWasm0(ptr, len) {
 function getArrayI32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getInt32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
+function getArrayU32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
 }
 
 let cachedFloat32ArrayMemory0 = null;
@@ -255,7 +349,31 @@ function getInt32ArrayMemory0() {
 
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
+    if (len <= 12) {
+        const mem = getUint8ArrayMemory0();
+        const end = ptr + len;
+        let str = '';
+        let i = ptr;
+        for (; i + 4 <= end; i += 4) {
+            const a = mem[i], b = mem[i + 1], c = mem[i + 2], d = mem[i + 3];
+            if ((a | b | c | d) > 0x7F) break;
+            str += String.fromCharCode(a, b, c, d);
+        }
+        for (; i < end; i++) {
+            if (mem[i] > 0x7F) break;
+            str += String.fromCharCode(mem[i]);
+        }
+        if (i === end) return str;
+    }
     return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+}
+
+let cachedUint32ArrayMemory0 = null;
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
 }
 
 let cachedUint8ArrayMemory0 = null;
@@ -293,6 +411,7 @@ function __wbg_finalize_init(instance, module) {
     wasmModule = module;
     cachedFloat32ArrayMemory0 = null;
     cachedInt32ArrayMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

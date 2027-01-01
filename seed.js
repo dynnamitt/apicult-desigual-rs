@@ -36,3 +36,12 @@ export const seedSequence = (root, n) => {
   }
   return out;
 };
+
+/**
+ * A world's `[heightSeed, radiusSeed]` from the seed box: derived from a typed
+ * seed, fresh random ones when it is blank.
+ *
+ * @param {number|null} seed
+ * @returns {number[]}
+ */
+export const worldSeeds = (seed) => (seed === null ? [randomU32(), randomU32()] : seedSequence(seed, 2));

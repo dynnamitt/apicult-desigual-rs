@@ -52,6 +52,33 @@ export class WasmLayout {
 }
 
 /**
+ * The settings every chunk of a world shares (`HGridSettings`): project
+ * defaults plus the two noise seeds, then whatever the setters change.
+ */
+export class WasmSettings {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Project defaults with the two noise seeds.
+     */
+    constructor(height_seed: number, radius_seed: number);
+    /**
+     * Bevel every gap at `angle_deg` (`0.0..90.0`), measured from the higher
+     * cell of each gap, or from the lower one.
+     */
+    set_bevel(angle_deg: number, from_higher: boolean): void;
+    /**
+     * Heights range over `0..=max_height` world units, varying over about
+     * `scale` world units.
+     */
+    set_heights(max_height: number, scale: number): void;
+    /**
+     * Cell radii range over `min..=max` of the full-size cell (`0.0..=1.0`).
+     */
+    set_radius_ratios(min: number, max: number): void;
+}
+
+/**
  * World `[x, z]` of chunk `(q, r)`'s centre cell. Needs no seeds.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
@@ -59,14 +86,23 @@ export class WasmLayout {
 export function chunk_center(chunk_radius: number, q: number, r: number): Float32Array;
 
 /**
- * `entangled_seam_keys` of chunk `(q, r)`, flat `[owner_q, owner_r, also_q,
- * also_r, …]`, 4 ints per seam tri. A key with no `also` repeats its owner
- * there, which makes rule 1 (`EntangledSeam::drawn`) reduce to "owner not
- * loaded" with no special case. Needs no seeds: keys depend only on the shape.
+ * `HGridLayout::entangled_seam_counts` of chunk `(q, r)`: flat
+ * `[quad_tris, junction_tris, …]`, 2 ints per entangled cell.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
  */
-export function chunk_entangled_seam_keys(chunk_radius: number, q: number, r: number): Int32Array;
+export function chunk_entangled_seam_counts(settings: WasmSettings, chunk_radius: number, q: number, r: number): Uint32Array;
+
+/**
+ * `entangled_seam_keys` of chunk `(q, r)`, flat `[owner_q, owner_r, also_q,
+ * also_r, …]`, 4 ints per seam tri. A key with no `also` repeats its owner
+ * there, which makes rule 1 (`EntangledSeam::drawn`) reduce to "owner not
+ * loaded" with no special case. Of the settings only the bevel matters: it
+ * cuts each gap piece into more tris.
+ *
+ * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
+ */
+export function chunk_entangled_seam_keys(settings: WasmSettings, chunk_radius: number, q: number, r: number): Int32Array;
 
 /**
  * `HGridLayout::entangled_seam_tris` of chunk `(q, r)`: flat `n_tris * 9`
@@ -75,7 +111,7 @@ export function chunk_entangled_seam_keys(chunk_radius: number, q: number, r: nu
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
  */
-export function chunk_entangled_seam_tris(chunk_radius: number, height_seed: number, radius_seed: number, q: number, r: number): Float32Array;
+export function chunk_entangled_seam_tris(settings: WasmSettings, chunk_radius: number, q: number, r: number): Float32Array;
 
 /**
  * `HGridLayout::own_cell_states` of chunk `(q, r)`: flat
@@ -83,31 +119,37 @@ export function chunk_entangled_seam_tris(chunk_radius: number, height_seed: num
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
  */
-export function chunk_own_cell_states(chunk_radius: number, height_seed: number, radius_seed: number, q: number, r: number): Float32Array;
+export function chunk_own_cell_states(settings: WasmSettings, chunk_radius: number, q: number, r: number): Float32Array;
 
 /**
  * `HGridLayout::own_tris` of chunk `(q, r)`: flat `n_tris * 9` world-space
- * floats, 14 tris per own cell. Always drawn.
+ * floats, 14 tris per own cell, 26 with a bevel. Always drawn.
  *
  * @throws when the chunk can't be built (see `HGridLayout::for_chunk`).
  */
-export function chunk_own_tris(chunk_radius: number, height_seed: number, radius_seed: number, q: number, r: number): Float32Array;
+export function chunk_own_tris(settings: WasmSettings, chunk_radius: number, q: number, r: number): Float32Array;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_wasmlayout_free: (a: number, b: number) => void;
+    readonly __wbg_wasmsettings_free: (a: number, b: number) => void;
     readonly chunk_center: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly chunk_entangled_seam_keys: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly chunk_entangled_seam_tris: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly chunk_own_cell_states: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly chunk_own_tris: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly chunk_entangled_seam_counts: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly chunk_entangled_seam_keys: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly chunk_entangled_seam_tris: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly chunk_own_cell_states: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly chunk_own_tris: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmlayout_face_bridge_quads: (a: number) => [number, number];
     readonly wasmlayout_face_tris: (a: number) => [number, number];
     readonly wasmlayout_new: (a: number, b: number, c: number) => number;
     readonly wasmlayout_tris: (a: number) => [number, number];
     readonly wasmlayout_wire_edges: (a: number) => [number, number];
+    readonly wasmsettings_new: (a: number, b: number) => number;
+    readonly wasmsettings_set_bevel: (a: number, b: number, c: number) => void;
+    readonly wasmsettings_set_heights: (a: number, b: number, c: number) => void;
+    readonly wasmsettings_set_radius_ratios: (a: number, b: number, c: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

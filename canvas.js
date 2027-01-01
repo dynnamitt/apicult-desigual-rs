@@ -30,6 +30,21 @@ export const needsResize = (canvas, pixelRatio) =>
   || canvas.height !== Math.floor(canvas.clientHeight * pixelRatio);
 
 /**
+ * Match a three.js renderer and camera to the canvas's CSS size; a no-op until it changes.
+ * @param {HTMLCanvasElement} canvas
+ * @param {{getPixelRatio: () => number, setSize: Function}} renderer
+ * @param {{aspect: number, updateProjectionMatrix: () => void}} camera a perspective camera
+ * @returns {void}
+ */
+export const resizeToCanvas = (canvas, renderer, camera) => {
+  if (!needsResize(canvas, renderer.getPixelRatio())) return;
+  const { clientWidth: w, clientHeight: h } = canvas;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+};
+
+/**
  * Call `frame` on every animation frame. While frames throw, `label: message`
  * shows after `canvas` (logged once, not every frame); the next good frame
  * removes it, so a rebuild (Apply) can recover the page.

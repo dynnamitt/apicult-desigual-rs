@@ -21,7 +21,7 @@
  * has no equivalent here.
  */
 import { weldTris } from "./weld.js";
-import { randomU32, seedSequence } from "./seed.js";
+import { worldSeeds } from "./seed.js";
 import { buildCellGraph, findPath, reachableFrom } from "./hex-units-grid.js";
 
 const BG_COLOR = "#0a0e1a";
@@ -115,9 +115,7 @@ export function mount(canvas, statsEl, { initialSettings, WasmLayout }) {
 
   /** Rebuilds the terrain mesh and the cell graph from a fresh `WasmLayout`. */
   const buildTerrain = (settings) => {
-    const [heightSeed, radiusSeed] = settings.seed === null
-      ? [randomU32(), randomU32()]
-      : seedSequence(settings.seed, 2);
+    const [heightSeed, radiusSeed] = worldSeeds(settings.seed);
 
     const layout = new WasmLayout(settings.radius, heightSeed, radiusSeed);
     const tris = layout.tris();

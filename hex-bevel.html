@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>beveled gaps — apicult-desigual</title>
+<link rel="stylesheet" href="demo.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module" src="page-nav.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1><span class="accent">apicult-desigual</span> &middot; beveled gaps</h1>
+    <p class="meta">
+      <a href="https://github.com/dynnamitt/apicult-desigual-rs">dynnamitt/apicult-desigual-rs</a>
+      <span class="sep">/</span>
+      <span id="sha">901945a</span>
+      <span class="sep">/</span>
+      <span data-page-nav></span>
+    </p>
+  </header>
+
+  <main>
+    <div class="stage-wrap">
+      <canvas id="stage"></canvas>
+      <p class="stats" id="stats">loading…</p>
+    </div>
+
+    <aside class="controls" aria-label="bevel controls">
+      <fieldset>
+        <legend>bevel</legend>
+        <label class="row"><span>slope from cell</span>
+          <select id="ctl-bevel">
+            <option value="both" selected>both</option>
+            <option value="higher">higher</option>
+            <option value="lower">lower</option>
+            <option value="off">off</option>
+          </select>
+        </label>
+        <label class="row"><span>angle (°)</span>
+          <input id="ctl-angle" type="number" min="0" max="60" step="1" value="10">
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>cells</legend>
+        <label class="row"><span>size (1 = no gap)</span>
+          <input id="ctl-size" type="number" min="0.2" max="0.95" step="0.05" value="0.65">
+        </label>
+        <label class="row"><span>size noise (±)</span>
+          <input id="ctl-size-noise" type="number" min="0" max="0.4" step="0.01" value="0.05">
+        </label>
+        <label class="row"><span>max height</span>
+          <input id="ctl-height" type="number" min="0" max="30" step="1" value="8">
+        </label>
+        <label class="row"><span>seed</span>
+          <input id="ctl-seed" type="text" inputmode="numeric" placeholder="random" value="55">
+        </label>
+        <div class="button-row">
+          <button id="btn-apply" type="button" class="primary">apply seed</button>
+          <button id="btn-regen" type="button">re-roll</button>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>view</legend>
+        <div class="toggle-grid">
+          <button id="btn-diagonals" type="button" class="on">diagonals</button>
+          <button id="btn-fill" type="button">fill</button>
+          <button id="btn-xray" type="button">see through</button>
+        </div>
+      </fieldset>
+    </aside>
+  </main>
+
+  <p class="hint">
+    drag to orbit
+    <span class="sep">·</span>
+    scroll to zoom
+    <span class="sep">·</span>
+    blue: cells and bridges
+    <span class="sep">·</span>
+    yellow: the edges a bevel adds
+  </p>
+
+<script type="module">
+import init, * as wasm from './pkg/apicult_desigual.js';
+import { mount } from './hex-bevel-scene.js';
+import { bindControls, readSettingsFromDOM, BEVEL_SCHEMA } from './hex-controls.js';
+
+await init();
+
+const stageEl    = document.getElementById('stage');
+const statsEl    = document.getElementById('stats');
+const controlsEl = document.querySelector('.controls');
+
+const initialSettings = readSettingsFromDOM(controlsEl, BEVEL_SCHEMA);
+const api = mount(stageEl, statsEl, { initialSettings, wasm });
+
+bindControls(controlsEl, {
+  initialSettings,
+  schema:   BEVEL_SCHEMA,
+  onApply:  (s) => api.regenerate(s),
+  onLive:   (s) => api.updateLive(s),
+  onToggle: (k, on) => api.setToggle(k, on),
+});
+</script>
+</body>
+</html>
