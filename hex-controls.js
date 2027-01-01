@@ -76,7 +76,7 @@ export const GLOBE_SCHEMA = {
   live: new Set(["round", "relief"]),
 };
 
-/** Sidebar of `hex-bevel.html` (the three.js bevel wireframes). */
+/** Sidebar of `hex-bevel.html` (the three.js beveled gaps). */
 export const BEVEL_SCHEMA = {
   inputs: [
     { id: "ctl-bevel",      field: "bevel",     parse: String      },
@@ -86,8 +86,8 @@ export const BEVEL_SCHEMA = {
     { id: "ctl-height",     field: "height",    parse: parseNumber },
     { id: "ctl-seed",       field: "seed",      parse: parseSeed   },
   ],
-  toggles: ["diagonals", "fill", "xray"],
-  // One 7-cell chunk is cheap enough to rebuild on every edit; only a new seed waits for apply.
+  toggles: ["tint", "fill", "lines", "diagonals"],
+  // Three 7-cell chunks are cheap enough to rebuild on every edit; only a new seed waits for apply.
   rebuild: new Set(["seed"]),
   live: new Set(["bevel", "angle", "size", "sizeNoise", "height"]),
 };
