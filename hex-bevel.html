@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>beveled gaps — apicult-desigual</title>
 <link rel="stylesheet" href="demo.css">
+<style>
+  .chunk-row { grid-template-columns: 1fr 88px 60px; }
+  .chunk-row[data-chunk] > span::before {
+    content: ""; display: inline-block; width: 0.7em; height: 0.7em; margin-right: 0.45em;
+    border-radius: 2px; background: var(--chunk-color);
+  }
+</style>
 <script type="importmap">
 {
   "imports": {
@@ -21,7 +28,7 @@
     <p class="meta">
       <a href="https://github.com/dynnamitt/apicult-desigual-rs">dynnamitt/apicult-desigual-rs</a>
       <span class="sep">/</span>
-      <span id="sha">1c78651</span>
+      <span id="sha">70d10a7</span>
       <span class="sep">/</span>
       <span data-page-nav></span>
     </p>
@@ -36,16 +43,51 @@
     <aside class="controls" aria-label="bevel controls">
       <fieldset>
         <legend>bevel</legend>
-        <label class="row"><span>slope from cell</span>
-          <select id="ctl-bevel">
-            <option value="higher" selected>higher</option>
-            <option value="lower">lower</option>
-            <option value="off">off</option>
-          </select>
-        </label>
-        <label class="row"><span>angle (°)</span>
-          <input id="ctl-angle" type="number" min="0" max="60" step="1" value="10">
-        </label>
+        <div class="toggle-grid">
+          <button id="btn-perChunk" type="button">per chunk</button>
+        </div>
+        <div id="bevel-shared">
+          <label class="row"><span>slope from cell</span>
+            <select id="ctl-bevel">
+              <option value="higher" selected>higher</option>
+              <option value="lower">lower</option>
+              <option value="none">none</option>
+            </select>
+          </label>
+          <label class="row"><span>angle (°)</span>
+            <input id="ctl-angle" type="number" min="0" max="60" step="1" value="10">
+          </label>
+        </div>
+        <div id="bevel-per-chunk" hidden>
+          <div class="row chunk-row" aria-hidden="true"><span>chunk</span><span>slope from</span><span>angle°</span></div>
+          <div class="row chunk-row" data-chunk="0">
+            <span>green</span>
+            <select id="ctl-bevel-0" aria-label="green chunk: slope from cell">
+              <option value="higher" selected>higher</option>
+              <option value="lower">lower</option>
+              <option value="none">none</option>
+            </select>
+            <input id="ctl-angle-0" type="number" min="0" max="60" step="1" value="10" aria-label="green chunk: angle in degrees">
+          </div>
+          <div class="row chunk-row" data-chunk="1">
+            <span>orange</span>
+            <select id="ctl-bevel-1" aria-label="orange chunk: slope from cell">
+              <option value="higher">higher</option>
+              <option value="lower" selected>lower</option>
+              <option value="none">none</option>
+            </select>
+            <input id="ctl-angle-1" type="number" min="0" max="60" step="1" value="10" aria-label="orange chunk: angle in degrees">
+          </div>
+          <div class="row chunk-row" data-chunk="2">
+            <span>blue</span>
+            <select id="ctl-bevel-2" aria-label="blue chunk: slope from cell">
+              <option value="higher">higher</option>
+              <option value="lower">lower</option>
+              <option value="none" selected>none</option>
+            </select>
+            <input id="ctl-angle-2" type="number" min="0" max="60" step="1" value="10" aria-label="blue chunk: angle in degrees">
+          </div>
+        </div>
       </fieldset>
 
       <fieldset>
@@ -75,6 +117,7 @@
           <button id="btn-fill" type="button" class="on">fill</button>
           <button id="btn-lines" type="button" class="on">lines</button>
           <button id="btn-diagonals" type="button">diagonals</button>
+          <button id="btn-cracks" type="button" class="on">mark cracks</button>
         </div>
       </fieldset>
     </aside>
@@ -88,11 +131,14 @@
     three chunks, one seed, one surface
     <span class="sep">·</span>
     yellow: the edges a bevel adds
+    <span class="sep">·</span>
+    red: cracks between chunks whose bevels differ
   </p>
 
 <script type="module">
 import init, * as wasm from './pkg/apicult_desigual.js';
 import { mount } from './hex-bevel-scene.js';
+import { CHUNK_COLORS } from './hex-bevel.js';
 import { bindControls, readSettingsFromDOM, BEVEL_SCHEMA } from './hex-controls.js';
 
 await init();
@@ -104,12 +150,23 @@ const controlsEl = document.querySelector('.controls');
 const initialSettings = readSettingsFromDOM(controlsEl, BEVEL_SCHEMA);
 const api = mount(stageEl, statsEl, { initialSettings, wasm });
 
+for (const row of controlsEl.querySelectorAll('.chunk-row[data-chunk]')) {
+  row.style.setProperty('--chunk-color', `#${CHUNK_COLORS[row.dataset.chunk].toString(16).padStart(6, '0')}`);
+}
+const showBevelRows = (perChunk) => {
+  document.getElementById('bevel-shared').hidden = perChunk;
+  document.getElementById('bevel-per-chunk').hidden = !perChunk;
+};
+
 bindControls(controlsEl, {
   initialSettings,
   schema:   BEVEL_SCHEMA,
   onApply:  (s) => api.regenerate(s),
   onLive:   (s) => api.updateLive(s),
-  onToggle: (k, on) => api.setToggle(k, on),
+  onToggle: (k, on) => {
+    if (k === 'perChunk') showBevelRows(on);
+    api.setToggle(k, on);
+  },
 });
 </script>
 </body>
