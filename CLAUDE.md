@@ -125,7 +125,9 @@ A static **three.js** page for trying out `Bevel` (issue #55): three radius-1 ch
 - **Materials are made once**, so a live edit only rebuilds geometry. Tris share no vertices, so each has its own colour and flat normals; the normals must be in the geometry (`computeVertexNormals`, not `flatShading`), or nothing receives shadows. They must also point up: the streams wind clockwise seen from above, so `facingUp` turns each tri around first, or the whole surface shadows itself.
 - Cell sizes are nearly even (`size ± size noise`) and heights moderate by default, since the library's default radius range (0.05–0.90) makes gaps too uneven to judge a bevel.
 
-Sidebar: **bevel** (slope from cell: higher / lower / off, angle — live), **cells** (size, size noise, max height — live; seed — apply), **view** (tint chunks, fill, lines, diagonals).
+- **`per chunk` gives each chunk its own bevel**, which the library doesn't support: where two pieces with different bevels share a line across a gap, they bend it to different heights and leave a hole. `findCracks` (node-tested) compares that line's middle on both sides; the page plugs each hole in red and the stats line counts them. With one bevel for all it should read `no cracks`.
+
+Sidebar: **bevel** (`per chunk` toggle; slope from cell: higher / lower / none, and angle, once or per chunk — live), **cells** (size, size noise, max height — live; seed — apply), **view** (tint chunks, fill, lines, diagonals, mark cracks).
 
 ### Shared web modules
 
